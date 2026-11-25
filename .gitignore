@@ -111,6 +111,7 @@ crypto-bots/alerts-state.json
 crypto-bots/capital-manager-progress.json
 crypto-bots/cashout-history.json
 crypto-bots/trade-history.json
+crypto-bots/coin-replacement-analysis.json
 crypto-bots/*-trade-state.json
 *-trade-state.json.bak-*
 dashboard/ssl/*.key
