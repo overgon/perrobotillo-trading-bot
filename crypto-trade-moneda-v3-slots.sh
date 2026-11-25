@@ -1149,6 +1149,18 @@ execute_long() {
         fi
     fi
     [ -z "$fill_price" ] && fill_price="$price"
+
+    # BUG #97: los TP/SL se calculan sobre el fill REAL, no sobre el precio de
+    # mercado al decidir. Si hay deslizamiento, usar $price desplazaba los
+    # niveles (TP1 efectivo 2.875% en vez de 3% en el caso BTC documentado).
+    tp1=$(echo "scale=8; $fill_price * (1 + $TP1_PERCENT / 100)" | bc)
+    tp2=$(echo "scale=8; $fill_price * (1 + $TP2_PERCENT / 100)" | bc)
+    tp3=$(echo "scale=8; $fill_price * (1 + $TP3_PERCENT / 100)" | bc)
+    sl=$(echo "scale=8; $fill_price * (1 - $STOP_LOSS_PERCENT / 100)" | bc)
+    if [ "$fill_price" != "$price" ]; then
+        log "🔧 TP/SL recalculados sobre fill $fill_price (precio al decidir $price)"
+    fi
+
     local usdt_spent
     usdt_spent=$(printf '%s' "$buy_result" | jq -r '.cummulativeQuoteQty // empty')
     local fee_buy

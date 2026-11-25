@@ -37,25 +37,32 @@ def load_env_file(filepath):
 
 
 def get_telegram_config():
-    """Obtiene configuración de Telegram"""
+    """Obtiene configuración de Telegram (openclaw.json → secrets/telegram.env → ~/.hermes/.env)"""
+    chat_id = "7543955537"
+    token = ""
     try:
         config_file = Path.home() / ".openclaw" / "openclaw.json"
-        chat_id = "7543955537"
-        token = ""
-
         if config_file.exists():
             with open(config_file, 'r') as f:
                 config = json.load(f)
                 telegram = config.get('channels', {}).get('telegram', {})
-                token = telegram.get('botToken', '')
+                token = str(telegram.get('botToken') or '').strip().strip('"\'')
                 chat_ids = telegram.get('chatIds', [])
                 if chat_ids:
-                    chat_id = chat_ids[0]
-
-        return token, chat_id
+                    chat_id = str(chat_ids[0])
     except Exception as e:
         print(f"Error getting Telegram config: {e}", file=sys.stderr)
-        return "", "7543955537"
+
+    # Fallbacks: el token puede vivir solo en archivos .env (openclaw.json vacío)
+    if not token or token == "null":
+        for env_file in (WORKSPACE / "secrets" / "telegram.env", Path.home() / ".hermes" / ".env"):
+            env = load_env_file(env_file)
+            token = str(env.get('TELEGRAM_BOT_TOKEN') or '').strip().strip('"\'')
+            if token and token != "null":
+                chat_id = str(env.get('TELEGRAM_CHAT_ID') or chat_id).strip().strip('"\'')
+                break
+
+    return token, chat_id
 
 
 def send_telegram(message):
@@ -209,6 +216,81 @@ def get_pnl_24h_by_coin():
     except Exception as e:
         print(f"Error getting PnL: {e}", file=sys.stderr)
         return {coin: {'pnl_24h': 0.0, 'trades': 0, 'win': 0, 'loss': 0} for coin in COINS}
+
+
+def regenerate_daily_pnl():
+    """Reconstruye {COIN}-daily-pnl.json desde trade-history.json.
+
+    Semántica (#97): solo operaciones del bot (excluye BINANCE_IMPORT) y su
+    TODAS las patas (TP1/TP2/TP3/SL), no solo la pata final que escribía el
+    runtime. Es un snapshot derivado; el reporte lo refresca en cada corrida.
+    """
+    history_file = CRYPTO_BOTS_DIR / "trade-history.json"
+    if not history_file.exists():
+        print("⚠️ No hay trade-history.json para regenerar daily-pnl", file=sys.stderr)
+        return
+    try:
+        with open(history_file) as f:
+            data = json.load(f)
+
+        cst = timezone(timedelta(hours=-6))
+        groups = {}
+        for t in data.get("trades", []):
+            if t.get("source") == "BINANCE_IMPORT":
+                continue
+            coin = t.get("symbol")
+            if coin not in COINS:
+                continue
+            dt = parse_datetime_safe(t.get("closeTime") or t.get("timestamp") or "")
+            if dt is None:
+                continue
+            day = dt.astimezone(cst).strftime("%Y-%m-%d")
+            try:
+                pnl = float(t.get("pnlUSDT") or 0)
+            except (TypeError, ValueError):
+                pnl = 0.0
+
+            g = groups.setdefault((coin, day), {
+                "trades": 0, "wins": 0, "losses": 0,
+                "profit": 0.0, "loss": 0.0, "net": 0.0,
+            })
+            g["trades"] += 1
+            if pnl > 0:
+                g["wins"] += 1
+                g["profit"] += pnl
+            elif pnl < 0:
+                g["losses"] += 1
+                g["loss"] += pnl
+            g["net"] += pnl
+
+        # El archivo canónico por moneda guarda el día más reciente.
+        latest = {}
+        for (coin, day), g in groups.items():
+            if coin not in latest or day > latest[coin][0]:
+                latest[coin] = (day, g)
+
+        for coin, (day, g) in latest.items():
+            payload = {
+                "symbol": coin,
+                "date": day,
+                "trades": g["trades"],
+                "wins": g["wins"],
+                "losses": g["losses"],
+                "profitUSDT": round(g["profit"], 8),
+                "lossUSDT": round(g["loss"], 8),
+                "netProfitUSDT": round(g["net"], 8),
+                "winRate": round(g["wins"] / g["trades"] * 100, 2) if g["trades"] else 0.0,
+                # emergency-close-all.sh consume este campo (antes no existía).
+                "loss_amount": round(abs(g["loss"]), 8),
+                "source": "trade-history.json (bot, suma de patas)",
+                "lastUpdated": datetime.now(cst).isoformat(),
+            }
+            out = CRYPTO_BOTS_DIR / f"{coin}-daily-pnl.json"
+            with open(out, "w") as f:
+                json.dump(payload, f, indent=2)
+        print(f"✅ daily-pnl regenerado desde trade-history ({len(latest)} monedas)")
+    except Exception as e:
+        print(f"⚠️ No se pudo regenerar daily-pnl: {e}", file=sys.stderr)
 
 
 def get_yesterday_trades():
@@ -606,6 +688,7 @@ def generate_report():
 
 def main():
     print(f"🐕 Generando reporte diario - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    regenerate_daily_pnl()  # #97: snapshot derivado, suma de todas las patas
     report = generate_report()
     print("\n" + report + "\n")
     send_telegram(report)
