@@ -220,6 +220,12 @@ def requires_auth(f):
         return f(*args, **kwargs)
     return decorated
 
+# 🪙 GUI de reemplazo de moneda (issue #70)
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from coin_replacement_gui import register_routes as _register_coin_replacement
+_register_coin_replacement(app, requires_auth, WORKSPACE)
+
 # ════════════════════════════════════════════════════════
 # FUNCIONES DE DATOS
 # ════════════════════════════════════════════════════════

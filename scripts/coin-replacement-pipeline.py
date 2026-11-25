@@ -43,7 +43,7 @@ JESSE_IMPORT = WORKSPACE / "research/jesse_import_candles.py"
 JESSE_TRAIN = WORKSPACE / "research/jesse_ml_train.py"
 COIN_LIST = ["BTC", "ETH", "BNB", "SOL", "LINK", "XRP", "AVAX", "ZEC"]
 CST = timezone(timedelta(hours=-6))
-DEFAULT_MIN_VOLUME = 50_000_000
+DEFAULT_MIN_VOLUME = 15_000_000  # ~$12/orden: 15M USDT/día basta; permite 3 candidatas
 
 # Archivos con listas hardcodeadas de monedas (formatos: python list / js array)
 LIST_TARGETS = [
@@ -321,7 +321,7 @@ def main():
     ap.add_argument("--old", default=None, help="Moneda a reemplazar (default: peor del mes)")
     ap.add_argument("--month", default=datetime.now(CST).strftime("%Y-%m"), help="YYYY-MM")
     ap.add_argument("--min-volume", type=int, default=DEFAULT_MIN_VOLUME,
-                    help="Volumen USDT 24h mínimo (default: 50000000)")
+                    help="Volumen USDT 24h mínimo (default: 15000000)")
     ap.add_argument("--dry-run", action="store_true", help="Solo muestra (default)")
     ap.add_argument("--execute", action="store_true", help="Aplica cambios")
     ap.add_argument("--confirm", action="store_true", help="Confirma --execute no interactivo")
