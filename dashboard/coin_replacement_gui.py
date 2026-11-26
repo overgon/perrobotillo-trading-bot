@@ -26,10 +26,12 @@ CST = timezone(timedelta(hours=-6))
 CURRENT_COINS = ["BTC", "ETH", "BNB", "SOL", "LINK", "XRP", "AVAX", "ZEC"]
 # Universo curado: evita tokens apalancados (BTCUP/SOXLB/…) y memecoins
 # sin historial útil que el screener masivo de Binance devuelve por volumen.
-CANDIDATE_UNIVERSE = ["ADA", "DOGE", "TRX", "DOT", "LTC", "BCH", "UNI", "SUI",
+CANDIDATE_UNIVERSE = ["ADA", "TRX", "DOT", "LTC", "BCH", "UNI", "SUI",
                       "TON", "APT", "ARB", "OP", "NEAR", "ATOM", "XLM", "ETC",
-                      "FIL", "INJ", "PEPE", "SHIB", "AAVE", "ALGO", "VET", "ICP",
-                      "HBAR", "QNT", "RNDR", "FET", "TIA", "SEI"]
+                      "FIL", "INJ", "AAVE", "ALGO", "VET", "ICP", "HBAR", "QNT",
+                      "RNDR", "FET", "TIA", "SEI"]
+# Política del portfolio: meme coins quedan fuera del screener.
+MEME_COINS = {"DOGE", "PEPE", "SHIB", "BONK", "WIF", "FLOKI", "MEME", "POPCAT"}
 STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "DAI", "PAX", "USDS", "PYUSD",
            "USDE", "USD1", "BFUSD", "XUSD", "USDT", "BUSD"}
 MIN_VOLUME = 15_000_000  # filtro del screener; suficiente para órdenes de ~$12
@@ -83,7 +85,8 @@ def get_candidates(force=False):
 
     try:
         tickers = _binance("/api/v3/ticker/24hr")
-        wanted = {f"{c}USDT" for c in CANDIDATE_UNIVERSE if c not in CURRENT_COINS}
+        wanted = {f"{c}USDT" for c in CANDIDATE_UNIVERSE
+                  if c not in CURRENT_COINS and c not in MEME_COINS}
         pool = []
         for row in tickers:
             symbol = str(row.get("symbol") or "")
@@ -281,7 +284,7 @@ def register_routes(app, requires_auth, workspace):
         snapshot = json.loads(path.read_text())
         if snapshot_id != snapshot.get("id"):
             return jsonify({"error": "El análisis cambió; vuelve a analizar"}), 409
-        if candidate not in [c["symbol"] for c in snapshot.get("candidates", [])]:
+        if candidate in MEME_COINS or candidate not in [c["symbol"] for c in snapshot.get("candidates", [])]:
             return jsonify({"error": "La candidata no está en el top 3 del análisis"}), 400
         if confirmation != candidate:
             return jsonify({"error": f"Escribe {candidate} para confirmar"}), 400
