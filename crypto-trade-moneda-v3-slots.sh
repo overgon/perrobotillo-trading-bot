@@ -1425,10 +1425,11 @@ Target: ${SCALP_TARGET_PERCENT}%
             local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
             if [ "$sell_status" = "FILLED" ]; then
                 log "  ✅ TP1 ejecutado exitosamente ($sell_qty_fmt)"
-                    register_capital_move "$SYMBOL" "TP1" "$sell_value" "$sell_qty" "$current_price" "$sell_order_id" "TP1 Slot $slot_id"
-                
+                local fee_usd; fee_usd=$(sell_fee_usd "$sell_result")
+                register_capital_move "$SYMBOL" "TP1" "$sell_value" "$sell_qty" "$current_price" "$sell_order_id" "TP1 Slot $slot_id"
+
                 # Calcular PnL ANTES de guardar en histórico
-                local pnl=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_buy" 'BEGIN {printf "%.8f", ((x - e) * q) - f}')
+                local pnl=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_usd" 'BEGIN {printf "%.8f", ((x - e) * q) - f}')
                 
                 # LOG TRADE TO HISTORY
                 log_trade_to_history "$slot_id" "CLOSED_TP1" "$entry" "$current_price" "$sell_qty" "$pnl"
@@ -1492,7 +1493,7 @@ PnL: \$${pnl}
 El slot buscará nueva entrada 🚀"
                 else
                     # Slot existente o reciclaje desactivado -> mantener estrategia
-                    local pnl_partial=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_buy" 'BEGIN {printf "%.2f", ((x - e) * q) - f}')
+                    local pnl_partial=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_usd" 'BEGIN {printf "%.2f", ((x - e) * q) - f}')
                     notify "TP1_HIT|$SYMBOL|$slot_id" "✅ TP1 - $SYMBOL
 Slot: $slot_id / $MAX_SLOTS
 Exit: \$${current_price} | Vendido: $sell_qty_fmt
@@ -1554,10 +1555,11 @@ El slot sigue activo y reintentará en próximos ciclos."
             local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
             if [ "$sell_status" = "FILLED" ]; then
                 log "  ✅ TP2 ejecutado exitosamente ($sell_qty_fmt)"
+                local fee_usd; fee_usd=$(sell_fee_usd "$sell_result")
                     register_capital_move "$SYMBOL" "TP2" "$sell_value" "$sell_qty" "$current_price" "$sell_order_id" "TP2 Slot $slot_id"
                 
                 # Calcular PnL ANTES de guardar en histórico
-                local pnl=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_buy" 'BEGIN {printf "%.8f", ((x - e) * q) - f}')
+                local pnl=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_usd" 'BEGIN {printf "%.8f", ((x - e) * q) - f}')
                 
                 # LOG TRADE TO HISTORY
                 log_trade_to_history "$slot_id" "CLOSED_TP2" "$entry" "$current_price" "$sell_qty" "$pnl"
@@ -1606,7 +1608,7 @@ El slot sigue activo y reintentará en próximos ciclos."
                 fi
                 
                 # Calcular PnL parcial para notificación
-                local pnl_partial=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_buy" 'BEGIN {printf "%.2f", ((x - e) * q) - f}')
+                local pnl_partial=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_usd" 'BEGIN {printf "%.2f", ((x - e) * q) - f}')
                 
                 # BUG-036 FIX: Enviar Telegram TP2
                 log "  📱 DEBUG: Preparando notificación TP2..."
