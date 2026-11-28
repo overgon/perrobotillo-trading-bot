@@ -869,3 +869,125 @@ body {
     background: var(--neon-red);
     color: var(--dark-bg);
 }
+
+/* ════════════════════════════════════════════════════════
+   📱 COMPACT SLOTS — una pantalla en iPhone
+   ════════════════════════════════════════════════════════ */
+body {
+    padding-top: 54px;
+    padding-bottom: 60px;
+}
+
+.portfolio-section { padding: 6px 10px 0; }
+.portfolio-card { padding: 8px 12px; }
+.portfolio-label { font-size: 10px; }
+.portfolio-value { font-size: 22px; }
+.portfolio-value-mx { font-size: 11px; }
+.portfolio-pnl { margin-bottom: 0; padding-top: 8px; }
+.prices-section { padding: 2px 10px 4px; }
+.prices-scroll { gap: 6px; padding-bottom: 4px; }
+.prices-section .price-card {
+    min-width: 96px; max-width: 96px;
+    padding: 7px 8px; border-radius: 8px;
+}
+.prices-section .price-header { margin-bottom: 3px; }
+.prices-section .price-coin { font-size: 12px; }
+.prices-section .price-change { font-size: 10px; }
+.prices-section .price-value { font-size: 13px; }
+
+.slots-section { padding: 4px 10px 6px; }
+.section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+    margin-bottom: 4px;
+}
+.slots-toggle {
+    margin-left: auto;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    border-radius: 5px;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    padding: 3px 7px;
+}
+.slots-counter { font-size: 10px; }
+
+.slot-row {
+    display: grid;
+    grid-template-columns: 42px 1fr;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 3px;
+}
+.slot-coin-label {
+    font-family: 'Orbitron', sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--neon-blue);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.slot-minis {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+}
+.slot-mini {
+    position: relative;
+    min-height: 42px;
+    padding: 2px 5px 5px;
+    border-radius: 6px;
+    background: var(--bg-card-light);
+    border: 1px solid var(--border-color);
+    overflow: hidden;
+}
+.slot-mini.ready { border-color: var(--neon-yellow); }
+.slot-mini.pause { opacity: 0.65; }
+.slot-mini.profit { border-color: var(--neon-green); }
+.slot-mini.loss { border-color: var(--neon-red); }
+.slot-mini.emergency-pause {
+    border-color: #FF6B35;
+    background: rgba(255, 107, 53, 0.15);
+}
+.mini-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 9px;
+    color: var(--text-secondary);
+    line-height: 1.1;
+}
+.mini-pnl {
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.15;
+    white-space: nowrap;
+}
+.slot-mini.profit .mini-pnl { color: var(--neon-green); }
+.slot-mini.loss .mini-pnl { color: var(--neon-red); }
+.mini-target {
+    font-size: 8px;
+    text-align: center;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.mini-bar {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 3px;
+    background: rgba(255, 255, 255, 0.07);
+}
+.mini-bar i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, var(--neon-blue), var(--neon-green));
+}
+.slot-mini.loss .mini-bar i {
+    background: linear-gradient(90deg, var(--neon-red), var(--neon-purple));
+}

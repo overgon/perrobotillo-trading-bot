@@ -15,6 +15,7 @@ let lastData = null;
 let lastPrices = {};
 let countdownInterval = null;
 let showAllTrades = false;  // Show only 10 by default
+let compactSlots = true;    // iPhone: 8 filas de 3 slots, sin scroll excesivo
 
 // ════════════════════════════════════════════════════════
 // 📱 DEVICE DETECTION
@@ -59,6 +60,18 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 100);
     }
     
+    // Toggle de slots compactos / detallados
+    const slotsToggle = document.getElementById('slotsToggle');
+    if (slotsToggle) {
+        slotsToggle.onclick = () => {
+            compactSlots = !compactSlots;
+            slotsToggle.textContent = compactSlots ? 'DETAIL' : 'COMPACT';
+            if (lastData) {
+                updateSlots(lastData);
+            }
+        };
+    }
+
     // Cargar precios primero
     loadPrices().then(() => {
         // Cargar datos iniciales con historial completo de trades
@@ -99,7 +112,7 @@ async function loadData(forceHistory = false) {
         lastData = data;
         
         updatePortfolio({ portfolio: data.portfolio, history: data.history, pnl: data.pnl });
-        updateSlots({ tradeStates: data.tradeStates || {}, prices: lastPrices });
+        updateSlots(data);
         updateSystemStatus({ market_mode: data.market_mode, system: data.system });
         updateAutoAdjust({ auto_adjust: data.auto_adjust, market_mode: data.market_mode, coin_configs: data.coin_configs });
         updateCoinConfigs(data.coin_configs);
@@ -183,6 +196,85 @@ function updatePortfolio(data) {
 // 🎯 SLOTS UPDATE
 // ════════════════════════════════════════════════════════
 
+function renderCompactSlots(tradeStates, prices, isEmergencyMode) {
+    const grid = document.getElementById('slotsGrid');
+    if (!grid) return;
+
+    const coins = ['BTC', 'ETH', 'BNB', 'SOL', 'ZEC', 'LINK', 'XRP', 'AVAX'];
+    let html = '', activeCount = 0, totalCount = 0;
+
+    coins.forEach(coin => {
+        const slots = tradeStates[coin]?.slots || [];
+        const display = slots.length ? slots : [{slotId: 1, status: 'READY'}];
+        totalCount += slots.length || 1;
+        let minis = '';
+
+        display.forEach(slot => {
+            const status = slot.status || 'ACTIVE';
+            if (status === 'ACTIVE') activeCount++;
+
+            let cls = 'ready', mark = '•', pnlText = 'READY', targetText = '', progress = 0;
+            const title = `${coin} · slot ${slot.slotId} · ${status}`;
+
+            if (status === 'READY') {
+                cls = isEmergencyMode ? 'emergency-pause' : 'ready';
+                mark = isEmergencyMode ? '🟠' : '•';
+                pnlText = isEmergencyMode ? 'PAUSED' : 'READY';
+            } else if (status.startsWith('CLOSED')) {
+                cls = isEmergencyMode ? 'emergency-pause' : 'pause';
+                mark = '×';
+                pnlText = status.replace('CLOSED_', '');
+                targetText = 'CLOSED';
+            } else {
+                const entryPrice = parseFloat(slot.entryPrice) || 0;
+                const currentPrice = getCurrentPrice(coin, prices) || parseFloat(slot.currentPrice) || 0;
+                const quantity = parseFloat(slot.quantity) || 0;
+                const tp1 = parseFloat(slot.tp1) || 0;
+                const tp2 = parseFloat(slot.tp2) || 0;
+                const tp3 = parseFloat(slot.tp3) || 0;
+                const stopLoss = parseFloat(slot.stopLoss) || 0;
+                const pnl = (entryPrice > 0 && currentPrice > 0) ? (currentPrice - entryPrice) * quantity : 0;
+                const isLoss = pnl < 0;
+
+                let targetPrice = tp1, targetName = 'TP1';
+                if (isLoss && stopLoss > 0) {
+                    targetPrice = stopLoss; targetName = 'SL';
+                    if (entryPrice > 0 && stopLoss !== entryPrice) {
+                        progress = ((entryPrice - currentPrice) / (entryPrice - stopLoss)) * 100;
+                    }
+                } else {
+                    if (slot.tp1Done && slot.tp2Done) { targetPrice = tp3; targetName = 'TP3'; }
+                    else if (slot.tp1Done) { targetPrice = tp2; targetName = 'TP2'; }
+                    if (entryPrice > 0 && targetPrice > 0 && targetPrice !== entryPrice) {
+                        progress = ((currentPrice - entryPrice) / (targetPrice - entryPrice)) * 100;
+                    }
+                }
+
+                cls = isLoss ? 'loss' : 'profit';
+                mark = isLoss ? '▼' : '▲';
+                pnlText = `${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}`;
+                targetText = `${targetName} $${targetPrice.toFixed(0)}`;
+            }
+
+            progress = Math.max(0, Math.min(100, progress || 0));
+            minis += `
+                <div class="slot-mini ${cls}" title="${title}">
+                    <div class="mini-top"><b>${slot.slotId}</b><span>${mark}</span></div>
+                    <div class="mini-pnl">${pnlText}</div>
+                    <div class="mini-target">${targetText}</div>
+                    <div class="mini-bar"><i style="width:${progress.toFixed(0)}%"></i></div>
+                </div>
+            `;
+        });
+
+        html += `<div class="slot-row"><div class="slot-coin-label">${coin}</div><div class="slot-minis">${minis}</div></div>`;
+    });
+
+    grid.innerHTML = html;
+    const counter = document.getElementById('slotsCounter');
+    if (counter) counter.textContent = `${activeCount}/${totalCount}`;
+}
+
 function updateSlots(data) {
     const slotsGrid = document.getElementById('slotsGrid');
     const coins = ['BTC', 'ETH', 'BNB', 'SOL', 'ZEC', 'LINK', 'XRP', 'AVAX'];
@@ -199,6 +291,11 @@ function updateSlots(data) {
     
     if (isEmergencyMode) {
         console.log('🟠 EMERGENCY MODE ACTIVE - Circuit Breaker:', circuitStatus);
+    }
+
+    if (compactSlots) {
+        renderCompactSlots(tradeStates, data.prices || prices, isEmergencyMode);
+        return;
     }
     
     if (!tradeStates || Object.keys(tradeStates).length === 0) return;
