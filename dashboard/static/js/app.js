@@ -14,6 +14,8 @@ let lastData = null;
 let lastPrices = {};
 let countdownInterval = null;
 let showAllTrades = false;  // Show only 10 by default
+let compactSlotsDesktop = true;  // 8 filas x 3 chips en lugar de 24 tarjetas
+let cbCountdownInterval = null;
 
 // ════════════════════════════════════════════════════════
 // 🔊 SOUND EFFECTS - TP Hits & Stop Loss
@@ -108,6 +110,14 @@ function playStopLoss() {
 document.addEventListener('DOMContentLoaded', () => {
     console.log('🐕 Perrobotillo Dashboard - Initializing...');
     initAudioUnlock();
+    const slotsToggle = document.getElementById('slotsToggle');
+    if (slotsToggle) {
+        slotsToggle.onclick = () => {
+            compactSlotsDesktop = !compactSlotsDesktop;
+            slotsToggle.textContent = compactSlotsDesktop ? 'DETAIL' : 'COMPACT';
+            if (lastData) updateSlots(lastData);
+        };
+    }
     loadMLRiskStatus();
     setInterval(loadMLRiskStatus, 90000);  // el checker corre 8 subprocesses
     loadPrices().then(() => {
@@ -129,7 +139,7 @@ async function loadData(forceHistory = false) {
         lastData = data;
 
         updatePortfolio({ portfolio: data.portfolio, history: data.history, pnl: data.pnl });
-        updateSlots({ tradeStates: data.tradeStates || {}, prices: lastPrices });
+        updateSlots(data);
         updateGrid(data);
         updateSystemStatus({ market_mode: data.market_mode, system: data.system });
         updateAutoAdjust({ auto_adjust: data.auto_adjust, market_mode: data.market_mode, coin_configs: data.coin_configs });
@@ -234,6 +244,81 @@ function updatePortfolio(data) {
     updatePnlByCoin(pnlByCoin);
 }
 
+function renderCompactSlotsDesktop(tradeStates, prices, isEmergencyMode) {
+    const grid = document.getElementById('slotsGrid');
+    if (!grid) return;
+    const coins = ['BTC', 'ETH', 'BNB', 'SOL', 'ZEC', 'LINK', 'XRP', 'AVAX'];
+    let html = '', activeCount = 0, totalCount = 0;
+
+    coins.forEach(coin => {
+        const slots = tradeStates[coin]?.slots || [];
+        const display = slots.length ? slots : [{slotId: 1, status: 'READY'}];
+        totalCount += slots.length || 1;
+        let minis = '';
+
+        display.forEach(slot => {
+            const status = slot.status || 'ACTIVE';
+            if (status === 'ACTIVE') activeCount++;
+            let cls = 'ready', mark = '•', pnlText = 'READY', detail = '', progress = 0;
+            const title = `${coin} · slot ${slot.slotId} · ${status}`;
+
+            if (status === 'READY') {
+                cls = isEmergencyMode ? 'emergency-pause' : 'ready';
+                mark = isEmergencyMode ? '🟠' : '•';
+                pnlText = isEmergencyMode ? 'PAUSED CB' : 'READY';
+            } else if (status.startsWith('CLOSED')) {
+                cls = 'closed';
+                mark = '×';
+                pnlText = status.replace('CLOSED_', '');
+                detail = 'CLOSED';
+            } else {
+                const entry = parseFloat(slot.entryPrice) || 0;
+                const current = getCurrentPrice(coin, prices) || parseFloat(slot.currentPrice) || 0;
+                const qty = parseFloat(slot.quantity) || 0;
+                const tp1 = parseFloat(slot.tp1) || 0;
+                const tp2 = parseFloat(slot.tp2) || 0;
+                const tp3 = parseFloat(slot.tp3) || 0;
+                const sl = parseFloat(slot.stopLoss) || 0;
+                const pnl = (entry > 0 && current > 0) ? (current - entry) * qty : 0;
+                const pct = (entry > 0 && current > 0) ? ((current - entry) / entry) * 100 : 0;
+                const isLoss = pnl < 0;
+                let targetPrice = tp1, targetName = 'TP1';
+
+                if (isLoss && sl > 0) {
+                    targetPrice = sl; targetName = 'SL';
+                    if (entry > 0 && sl !== entry) progress = ((entry - current) / (entry - sl)) * 100;
+                } else {
+                    if (slot.tp1Done && slot.tp2Done) { targetPrice = tp3; targetName = 'TP3'; }
+                    else if (slot.tp1Done) { targetPrice = tp2; targetName = 'TP2'; }
+                    if (entry > 0 && targetPrice > 0 && targetPrice !== entry) {
+                        progress = ((current - entry) / (targetPrice - entry)) * 100;
+                    }
+                }
+                cls = isLoss ? 'loss' : 'profit';
+                mark = isLoss ? '▼' : '▲';
+                pnlText = `${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+                detail = `${entry.toFixed(2)} → ${current.toFixed(2)} · ${targetName} ${targetPrice.toFixed(2)}`;
+            }
+
+            progress = Math.max(0, Math.min(100, progress || 0));
+            minis += `
+                <div class="slot-mini ${cls}" title="${title}">
+                    <div class="mini-top"><b>#${slot.slotId}</b><span>${mark}</span></div>
+                    <div class="mini-pnl">${pnlText}</div>
+                    <div class="mini-detail">${detail}</div>
+                    <div class="mini-bar"><i style="width:${progress.toFixed(0)}%"></i></div>
+                </div>
+            `;
+        });
+
+        html += `<div class="slot-row"><div class="slot-coin-label">${coin}</div><div class="slot-minis">${minis}</div></div>`;
+    });
+
+    grid.innerHTML = html;
+    const counter = document.getElementById('slotsCounter');
+    if (counter) counter.textContent = `${activeCount}/${totalCount}`;
+}
+
 function updateSlots(data) {
     const slotsGrid = document.getElementById('slotsGrid');
     const coins = ['BTC', 'ETH', 'BNB', 'SOL', 'ZEC', 'LINK', 'XRP', 'AVAX'];
@@ -243,12 +328,18 @@ function updateSlots(data) {
     console.log('🔧 Updating slots, tradeStates:', Object.keys(tradeStates).length, 'coins');
     
     // 🟠 VERIFICAR CIRCUIT BREAKER STATUS
-    const circuitBreakerActive = data.circuitBreakerActive || false;
-    const circuitStatus = data.circuitStatus || 'NORMAL';
+    const cbInfo = data.circuitBreakerStatus || {};
+    const circuitBreakerActive = cbInfo.circuitBreakerActive || false;
+    const circuitStatus = cbInfo.status || 'NORMAL';
     const isEmergencyMode = circuitBreakerActive && (circuitStatus === 'GLOBAL_PAUSE' || circuitStatus === 'EMERGENCY_CONSERVATIVE');
-    
+
     if (isEmergencyMode) {
         console.log('🟠 EMERGENCY MODE ACTIVE - Circuit Breaker:', circuitStatus);
+    }
+
+    if (compactSlotsDesktop) {
+        renderCompactSlotsDesktop(tradeStates, data.prices || prices, isEmergencyMode);
+        return;
     }
     
     if (!tradeStates || Object.keys(tradeStates).length === 0) return;
@@ -739,38 +830,50 @@ function updateCircuitBreakerStatus(data) {
     const cbLabel = document.getElementById('cbLabel');
     const cbCountdown = document.getElementById('cbCountdown');
     const cbBadge = document.getElementById('cbBadge');
+    const slotsCb = document.getElementById('slotsCbBadge');
     if (!cbLabel || !cbCountdown || !cbBadge) return;
+
+    if (cbCountdownInterval) {
+        clearInterval(cbCountdownInterval);
+        cbCountdownInterval = null;
+    }
 
     if (!cb.circuitBreakerActive) {
         cbLabel.textContent = 'CB OFF';
         cbCountdown.textContent = '';
         cbBadge.className = 'cb-badge off';
+        if (slotsCb) {
+            slotsCb.textContent = '● CB OFF';
+            slotsCb.className = 'slots-cb-badge off';
+        }
         return;
     }
 
     cbLabel.textContent = 'CB ON';
     cbBadge.className = 'cb-badge on';
     const until = cb.pauseUntil ? new Date(cb.pauseUntil) : null;
-    if (!until) {
-        cbCountdown.textContent = '';
-        return;
-    }
 
     const update = () => {
-        const now = new Date();
-        const diff = until - now;
-        if (diff <= 0) {
-            cbCountdown.textContent = '00:00:00';
-            
+        if (!until) {
+            cbCountdown.textContent = cb.message || 'PAUSADO';
+            if (slotsCb) {
+                slotsCb.textContent = '🟠 PAUSED CB';
+                slotsCb.className = 'slots-cb-badge on';
+            }
             return;
         }
-        const h = Math.floor(diff / 3600000);
-        const m = Math.floor((diff % 3600000) / 60000);
-        const s = Math.floor((diff % 60000) / 1000);
-        cbCountdown.textContent = `⏳ ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        const diff = until - new Date();
+        const time = diff > 0
+            ? `${String(Math.floor(diff / 3600000)).padStart(2, '0')}:${String(Math.floor((diff % 3600000) / 60000)).padStart(2, '0')}:${String(Math.floor((diff % 60000) / 1000)).padStart(2, '0')}`
+            : '00:00:00';
+        cbCountdown.textContent = `⏳ ${time}`;
+        if (slotsCb) {
+            slotsCb.textContent = `🟠 PAUSED CB · ⏳ ${time}`;
+            slotsCb.className = 'slots-cb-badge on';
+        }
     };
     update();
-    setInterval(update, 1000);
+    cbCountdownInterval = setInterval(update, 1000);
 }
 
 // ════════════════════════════════════════════════════════
