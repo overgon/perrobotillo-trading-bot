@@ -108,6 +108,8 @@ function playStopLoss() {
 document.addEventListener('DOMContentLoaded', () => {
     console.log('🐕 Perrobotillo Dashboard - Initializing...');
     initAudioUnlock();
+    loadMLRiskStatus();
+    setInterval(loadMLRiskStatus, 90000);  // el checker corre 8 subprocesses
     loadPrices().then(() => {
         loadData();
     });
@@ -823,7 +825,55 @@ function updateOnChainGateStatus(data) {
     panel.innerHTML = summaryHtml + html;
 }
 
-// ═══════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════
+// 🧠 ML RISK DETECTOR PANEL
+// ════════════════════════════════════════════════════════
+async function loadMLRiskStatus() {
+    const panel = document.getElementById('mlRiskPanel');
+    if (!panel) return;
+    const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => (
+        {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]
+    ));
+    try {
+        const response = await fetch('/api/ml-risk-status', {cache: 'no-store'});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        const status = data.mlRiskStatus || {};
+        const coins = ['BTC', 'ETH', 'BNB', 'SOL', 'ZEC', 'LINK', 'XRP', 'AVAX'];
+        const summary = {low: 0, medium: 0, high: 0, error: 0};
+        let html = '';
+
+        coins.forEach(coin => {
+            const item = status[coin] || {};
+            const level = item.risk || 'ERROR';
+            let badgeClass, label;
+            if (level === 'LOW_RISK') {
+                badgeClass = 'mlrisk-low'; label = '✅ LOW'; summary.low++;
+            } else if (level === 'MEDIUM_RISK') {
+                badgeClass = 'mlrisk-medium'; label = '⚠️ MED'; summary.medium++;
+            } else if (level === 'HIGH_RISK') {
+                badgeClass = 'mlrisk-high'; label = '🚫 HIGH'; summary.high++;
+            } else {
+                badgeClass = 'mlrisk-error'; label = '❓ ' + esc(level); summary.error++;
+            }
+            const detail = `${item.action || 'N/A'} · ${item.position ?? 'N/A'}%`;
+            html += `
+                <div class="onchain-coin-row">
+                    <span class="onchain-coin-symbol">${coin}</span>
+                    <span class="onchain-status-badge ${badgeClass}">${label}</span>
+                    <span class="onchain-reason" title="${esc(item.message || '')}">${esc(detail)}</span>
+                </div>
+            `;
+        });
+
+        const summaryHtml = `<div class="onchain-summary">🟢 ${summary.low} | ⚠️ ${summary.medium} | 🚫 ${summary.high}${summary.error ? ` | ❓ ${summary.error}` : ''}</div>`;
+        panel.innerHTML = summaryHtml + html;
+    } catch (error) {
+        panel.innerHTML = `<div class="onchain-loading">❌ ML risk no disponible: ${esc(error.message)}</div>`;
+    }
+}
+
+// ════════════════════════════════════════════════════════
 // TRADES HISTORY TABLE
 // ═══════════════════════════════════════════════════════
 

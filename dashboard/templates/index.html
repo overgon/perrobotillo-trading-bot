@@ -16,6 +16,7 @@
     <meta name="theme-color" content="#0a0a1a">
     
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v={{ range(1000, 9999)|random }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/onchain-gate.css') }}?v={{ range(1000, 9999)|random }}">
     <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@300;500;700&display=swap" rel="stylesheet">
 </head>
 <body>
@@ -90,13 +91,21 @@
             </div>
         </section>
         
-        <!-- On-Chain Gate Status Panel (FASE 5) -->
-        <section class="cyber-card onchain-gate-section">
-            <h2 class="cyber-card-title">🛡️ ON-CHAIN GATE STATUS</h2>
-            <div class="onchain-gate-panel" id="onChainGatePanel">
-                <div class="onchain-loading">⏳ Loading on-chain gate status...</div>
-            </div>
-        </section>
+        <!-- Gate Status Panels (ON-CHAIN + ML RISK) -->
+        <div class="gate-panels-grid">
+            <section class="cyber-card onchain-gate-section">
+                <h2 class="cyber-card-title">🛡️ ON-CHAIN GATE STATUS</h2>
+                <div class="onchain-gate-panel" id="onChainGatePanel">
+                    <div class="onchain-loading">⏳ Loading on-chain gate status...</div>
+                </div>
+            </section>
+            <section class="cyber-card onchain-gate-section">
+                <h2 class="cyber-card-title">🧠 ML RISK DETECTOR</h2>
+                <div class="onchain-gate-panel" id="mlRiskPanel">
+                    <div class="onchain-loading">⏳ Loading ML risk status...</div>
+                </div>
+            </section>
+        </div>
 
         <!-- Portfolio Overview -->
         <section class="cyber-card portfolio-section">

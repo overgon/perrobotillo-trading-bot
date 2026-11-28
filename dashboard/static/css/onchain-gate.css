@@ -76,6 +76,11 @@
     color: var(--neon-red, #ff3366);
 }
 
+.onchain-error {
+    background: rgba(148, 163, 184, 0.15);
+    color: #cbd5e1;
+}
+
 .onchain-reason {
     font-size: 0.55rem;
     color: var(--text-secondary, #94a3b8);
@@ -96,4 +101,39 @@
     .onchain-gate-panel {
         grid-template-columns: repeat(8, 1fr);
     }
+}
+
+/* ════════════════════════════════════════════════════════ */
+/* ON-CHAIN + ML RISK — paneles lado a lado                 */
+/* ════════════════════════════════════════════════════════ */
+.gate-panels-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    margin-top: 1.5rem;
+}
+
+.gate-panels-grid .onchain-gate-panel {
+    grid-template-columns: repeat(4, 1fr);
+}
+
+.mlrisk-low {
+    background: rgba(0, 255, 136, 0.15);
+    color: var(--neon-green, #00ff88);
+}
+
+.mlrisk-medium {
+    background: rgba(255, 200, 0, 0.15);
+    color: #ffc107;
+}
+
+.mlrisk-high,
+.mlrisk-error {
+    background: rgba(255, 51, 102, 0.15);
+    color: var(--neon-red, #ff3366);
+}
+
+@media (max-width: 1200px) {
+    .gate-panels-grid { grid-template-columns: 1fr; }
+    .gate-panels-grid .onchain-gate-panel { grid-template-columns: repeat(8, 1fr); }
 }

@@ -714,6 +714,7 @@ def _sanitize_json(obj):
 
 ON_CHAIN_COINS = ["BTC", "ETH", "BNB", "SOL", "ZEC", "LINK", "XRP", "AVAX"]
 ON_CHAIN_GATE_PY = os.path.join(WORKSPACE, "ml", "on_chain_pre_trade_gate.py")
+ML_RISK_SCRIPT = os.path.join(WORKSPACE, "ml", "ml-drawdown-check.sh")
 
 def get_on_chain_status():
     """Obtener estado del on-chain gate para todas las monedas"""
@@ -769,6 +770,51 @@ def get_on_chain_status():
             statuses[coin] = {"status": "ERROR", "reason": str(e)}
 
     _set_mem_cache('on_chain_status', statuses, ttl=30)  # cache 30s (on-chain data changes slower)
+    return statuses
+
+
+def get_ml_risk_status():
+    """Riesgo ML del drawdown checker por moneda (LOW/MEDIUM/HIGH).
+
+    Se consulta en un endpoint propio, no en /api/status: el checker corre
+    8 subprocesses y no debe frenar el refresh principal del dashboard.
+    """
+    cached = _get_mem_cache('ml_risk_status')
+    if cached is not None:
+        return cached
+
+    import subprocess
+    statuses = {}
+    valid = {"LOW_RISK", "MEDIUM_RISK", "HIGH_RISK"}
+    for coin in ON_CHAIN_COINS:
+        try:
+            result = subprocess.run(
+                ["bash", ML_RISK_SCRIPT, coin],
+                capture_output=True, text=True, timeout=30, cwd=WORKSPACE,
+            )
+            lines = [ln.strip() for ln in result.stdout.splitlines() if ln.strip()]
+            parsed = None
+            for line in reversed(lines):
+                parts = line.split("|")
+                if len(parts) >= 4 and parts[0] in valid:
+                    parsed = parts
+                    break
+            if parsed:
+                statuses[coin] = {
+                    "risk": parsed[0],
+                    "action": parsed[1],
+                    "position": parsed[2],
+                    "message": "|".join(parts[3:])[:160],
+                }
+            else:
+                statuses[coin] = {
+                    "risk": "ERROR", "action": "N/A", "position": "N/A",
+                    "message": (lines[-1] if lines else result.stderr.strip())[:160] or "sin salida",
+                }
+        except Exception as e:
+            statuses[coin] = {"risk": "ERROR", "action": "N/A", "position": "N/A", "message": str(e)[:160]}
+
+    _set_mem_cache('ml_risk_status', statuses, ttl=60)
     return statuses
 
 # ════════════════════════════════════════════════════════
@@ -831,6 +877,18 @@ def api_on_chain_gate():
     
     return jsonify({
         'onChainGate': get_on_chain_status(),
+        'timestamp': datetime.now().isoformat()
+    })
+
+
+@app.route('/api/ml-risk-status')
+@requires_auth
+def api_ml_risk_status():
+    """Estado del ML Risk Detector por moneda (se refresca cada 60s)."""
+    if request.args.get('_t'):
+        _DASH_CACHE.pop('ml_risk_status', None)
+    return jsonify({
+        'mlRiskStatus': get_ml_risk_status(),
         'timestamp': datetime.now().isoformat()
     })
 
