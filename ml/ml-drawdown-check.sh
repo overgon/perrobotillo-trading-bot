@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE="${SCRIPT_DIR}/.."
 ML_DIR="${SCRIPT_DIR}"
 RECOMMENDATIONS_FILE="${ML_DIR}/drawdown-recommendations.json"
+TRADE_HISTORY="${TRADE_HISTORY:-${WORKSPACE}/crypto-bots/trade-history.json}"
 
 SYMBOL="${1:-BTC}"
 
@@ -21,13 +22,14 @@ SYMBOL="${1:-BTC}"
 # porque el modelo no tiene suficientes samples de rachas extremas
 
 # Extraer features directamente del histórico
-python3 << 'PYEOF'
+SYMBOL="$SYMBOL" TRADE_HISTORY="$TRADE_HISTORY" python3 << 'PYEOF'
 import json
 import os
 from datetime import datetime, timedelta, timezone
 
-WORKSPACE = "/home/overgon/.openclaw/workspace"
-TRADE_HISTORY = os.path.join(WORKSPACE, "crypto-bots", "trade-history.json")
+WORKSPACE = os.environ.get("WORKSPACE", "/home/overgon/.openclaw/workspace")
+TRADE_HISTORY = os.environ.get("TRADE_HISTORY") or os.path.join(WORKSPACE, "crypto-bots", "trade-history.json")
+SYMBOL = os.environ.get("SYMBOL", "BTC")
 
 # Cargar histórico
 if not os.path.exists(TRADE_HISTORY):
@@ -76,22 +78,11 @@ now = datetime.now(timezone.utc)
 # Después: usa solo trades de la moneda específica
 # Issue: SOL era pausado por pérdidas de BTC/ETH/LINK, no por las suyas
 # ════════════════════════════════════════════════════════
-symbol_trades = [t for t in df_trades if t['symbol'] == '$SYMBOL']
+symbol_trades = [t for t in df_trades if t['symbol'] == SYMBOL]
 
-# Trades últimas 24h (ESPECÍFICOS DE LA MONEDA)
-trades_24h = [t for t in symbol_trades if t['timestamp'] >= (now - timedelta(hours=24))]
-
-if len(trades_24h) < 3:
-    # Muy pocos trades recientes de esta moneda, usar ML normal
-    # No imprimir nada, el bash script continuará con ML
-    exit(100)  # Código especial para "continuar con ML"
-
-# Calcular features críticas (ESPECÍFICAS DE LA MONEDA)
-losses_24h = [t for t in trades_24h if t['pnl'] < 0]
-loss_rate_24h = len(losses_24h) / len(trades_24h) if trades_24h else 0
-
-# Racha de pérdidas consecutivas (últimos 10 trades DE ESTA MONEDA)
-recent = symbol_trades[-10:] if len(symbol_trades) >= 10 else symbol_trades
+# Racha de pérdidas con ventana de 48h (evita deadlock de rachas viejas)
+streak_window = [t for t in symbol_trades if t['timestamp'] >= (now - timedelta(hours=48))]
+recent = streak_window[-10:] if len(streak_window) >= 10 else streak_window
 loss_streak = 0
 current_streak = 0
 for t in reversed(recent):
@@ -101,8 +92,28 @@ for t in reversed(recent):
     else:
         current_streak = 0
 
-# Drawdown 24h (pérdida acumulada DE ESTA MONEDA)
+# Trades últimas 24h (ESPECÍFICOS DE LA MONEDA)
+trades_24h = [t for t in symbol_trades if t['timestamp'] >= (now - timedelta(hours=24))]
+losses_24h = [t for t in trades_24h if t['pnl'] < 0]
+loss_rate_24h = len(losses_24h) / len(trades_24h) if trades_24h else 0
 drawdown_24h = abs(sum(t['pnl'] for t in losses_24h))
+
+# Reglas ABSOLUTAS: no dependen de tener >=3 trades en 24h
+if loss_streak > 3:
+    print(f"HIGH_RISK|PAUSE|0|Racha de {loss_streak} pérdidas consecutivas (48h)")
+    exit(0)
+
+if drawdown_24h > 30:
+    print(f"HIGH_RISK|PAUSE|0|Drawdown 24h: ${drawdown_24h:.2f} (threshold $30)")
+    exit(0)
+
+if len(trades_24h) < 3:
+    # Sin muestra suficiente para tasas: conservar sólo la racha corta y
+    # dejar el resto al predictor ML (aresta: sin señales de reloj).
+    if loss_streak == 2:
+        print("MEDIUM_RISK|REDUCE|20|2 pérdidas consecutivas (48h) - reduciendo posición")
+        exit(0)
+    exit(100)  # código especial: continuar con ML
 
 # ════════════════════════════════════════════════════════
 # 🛑 UMBRALES DE EMERGENCIA - OPTIMIZADO 2026-06-01
@@ -117,14 +128,6 @@ drawdown_24h = abs(sum(t['pnl'] for t in losses_24h))
 
 if len(trades_24h) >= 3 and loss_rate_24h > 0.6:
     print(f"HIGH_RISK|PAUSE|0|Racha crítica: {int(loss_rate_24h*100)}% pérdidas en 24h ({len(trades_24h)} trades)")
-    exit(0)
-
-if loss_streak > 3:
-    print(f"HIGH_RISK|PAUSE|0|Racha de {loss_streak} pérdidas consecutivas")
-    exit(0)
-
-if drawdown_24h > 30:
-    print(f"HIGH_RISK|PAUSE|0|Drawdown 24h: ${drawdown_24h:.2f} (threshold $30)")
     exit(0)
 
 # NEW: Verificar 2+ losses en última hora
@@ -152,8 +155,8 @@ if loss_streak == 2:
     print(f"MEDIUM_RISK|REDUCE|20|2 pérdidas consecutivas - reduciendo posición")
     exit(0)
 
-# Si no dispara ninguna regla, usar ML normal
-print("USE_ML")
+# Si no dispara ninguna regla, continuar con ML normal (mismo código 100)
+exit(100)
 PYEOF
 
 ML_RESULT=$?
