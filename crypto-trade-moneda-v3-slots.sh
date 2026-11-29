@@ -61,6 +61,9 @@ LOGS="$WORKSPACE/logs"
 BINANCE="https://api.binance.com"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAX_SLOTS=3
+# Notificaciones de estado del ML Risk Detector (PAUSE/RESUME).
+# Default OFF: el estado sigue en logs/flags/dashboard, pero no inunda Telegram.
+ML_RISK_NOTIFY="${ML_RISK_NOTIFY:-0}"
 
 # ════════════════════════════════════════════════════════
 # 💱 COMISIÓN REAL DE UNA ORDEN DE VENTA
@@ -2748,12 +2751,14 @@ _Jefe, el bot está en pausa global._ 🐕" 2>/dev/null || true
                 
                 if [ "$ALREADY_PAUSED" = false ]; then
                     log "🛑 ML: Riesgo ALTO - Pausando trading para $SYMBOL"
-                    notify "ML_PAUSE|$SYMBOL|HIGH_RISK" "🛑 TRADING PAUSADO - $SYMBOL
+                    if [ "$ML_RISK_NOTIFY" = "1" ]; then
+                        notify "ML_PAUSE|$SYMBOL|HIGH_RISK" "🛑 TRADING PAUSADO - $SYMBOL
 
 🛡️ ML Risk Detector: Riesgo ALTO
 ${ML_RISK_MSG}
 
 Se recomienda esperar condiciones mejores. 🐕"
+                    fi
                     
                     # Guardar flag individual
                     echo "{\"last_pause\": \"$(date -Iseconds)\", \"pause_msg\": \"$ML_RISK_MSG\", \"risk_level\": \"HIGH_RISK\"}" > "$PAUSE_FLAG_FILE"
@@ -2812,10 +2817,14 @@ Se recomienda esperar condiciones mejores. 🐕"
 
                     if [ "$CB_ACTIVE" = "true" ]; then
                         # CB sigue activo — nuevas entradas bloqueadas, SL/TP activo
-                        notify "ML_RISK_LOW_CB_ACTIVE" "🟡 RIESGO ML BAJO — CB activo ⏳ ${CB_REMAINING} | ML Risk Detector: Riesgo bajo, todas monedas operan | Circuit Breaker: nuevas entradas BLOQUEADAS | SL/TP: gestionándose | Bot monitoreando TPs..." 2>/dev/null || true
+                        if [ "$ML_RISK_NOTIFY" = "1" ]; then
+                            notify "ML_RISK_LOW_CB_ACTIVE" "🟡 RIESGO ML BAJO — CB activo ⏳ ${CB_REMAINING} | ML Risk Detector: Riesgo bajo, todas monedas operan | Circuit Breaker: nuevas entradas BLOQUEADAS | SL/TP: gestionándose | Bot monitoreando TPs..." 2>/dev/null || true
+                        fi
                     else
                         # CB no activo — reanudación completa
-                        notify "TRADING_REANUDADO" "✅ TRADING REANUDADO | 🛡️ ML Risk Detector: Riesgo bajo, todas monedas operan | 🚀 Bot operativo — monitoreando TPs..." 2>/dev/null || true
+                        if [ "$ML_RISK_NOTIFY" = "1" ]; then
+                            notify "TRADING_REANUDADO" "✅ TRADING REANUDADO | 🛡️ ML Risk Detector: Riesgo bajo, todas monedas operan | 🚀 Bot operativo — monitoreando TPs..." 2>/dev/null || true
+                        fi
                     fi
                 fi
                 
