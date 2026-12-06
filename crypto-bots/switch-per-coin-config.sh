@@ -111,6 +111,10 @@ detect_active_config() {
 # ── Helper: write regime state JSON ──
 write_regime_state() {
     local mode="$1" active_config="$2" reason="$3" switched="$4"
+    local preserve="false"
+    if [ "$switched" = "keep" ]; then
+        preserve="true"
+    fi
 
     # Pre-calculate CB status as shell var (avoid nested python3 calls)
     if cb_is_active; then
@@ -143,7 +147,12 @@ if os.path.exists('$REGIME_FILE'):
     except Exception:
         pass
 
-regime['switch_count'] = existing.get('switch_count', 0) + (1 if '$switched' != existing.get('last_switched', '') else 0)
+if '$preserve' == 'true':
+    # No actual switch: keep the last real switch time and count.
+    regime['last_switched'] = existing.get('last_switched', '')
+    regime['switch_count'] = existing.get('switch_count', 0)
+else:
+    regime['switch_count'] = existing.get('switch_count', 0) + (1 if '$switched' != existing.get('last_switched', '') else 0)
 
 with open('$REGIME_FILE', 'w') as f:
     json.dump(regime, f, indent=2)
@@ -197,7 +206,7 @@ else
 
     if [ "$CURRENT_CONFIG" = "$TARGET_CONFIG" ]; then
         echo "🔁 No cambio necesario (config already $TARGET_CONFIG)"
-        write_regime_state "$MARKET_MODE" "$CURRENT_CONFIG" "No change needed" "$(date '+%Y-%m-%d %H:%M:%S')" >/dev/null
+        write_regime_state "$MARKET_MODE" "$CURRENT_CONFIG" "No change needed" "keep" >/dev/null
     else
         echo "🔄 Cambiando config: $CURRENT_CONFIG → $TARGET_CONFIG"
 
@@ -212,7 +221,7 @@ else
                 AGE_MIN=$(( (NOW - LAST_TS) / 60 ))
                 if [ "$AGE_MIN" -lt "$COOLDOWN_MINUTES" ]; then
                     echo "⏳ Cooldown: ${AGE_MIN}min < ${COOLDOWN_MINUTES}min — skipping switch"
-                    write_regime_state "$MARKET_MODE" "$CURRENT_CONFIG" "Cooldown active (${AGE_MIN}min)" "$(date '+%Y-%m-%d %H:%M:%S')" >/dev/null
+                    write_regime_state "$MARKET_MODE" "$CURRENT_CONFIG" "Cooldown active (${AGE_MIN}min)" "keep" >/dev/null
                     exit 0
                 fi
             fi
