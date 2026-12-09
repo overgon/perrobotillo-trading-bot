@@ -171,8 +171,11 @@ def label_market_mode(df):
     Reglas:
     - BULL: price_trend > 2% y RSI > 55 y ema_9 > ema_21
     - BEAR: price_trend < -2% y RSI < 45 y ema_9 < ema_21
-    - LATERAL_BULL: RSI 40-70 y precio en mitad superior de BB
+    - LATERAL_BULL: tendencia > 0, cruce de EMA > 0, RSI 40-70 y precio en mitad superior de BB
     - LATERAL: todo lo demás
+
+    LATERAL_BULL exige tendencia y cruce alcistas para no confundir un rebote de 1h
+    en un mercado bajista con un régimen alcista.
     """
     labels = []
     
@@ -186,7 +189,10 @@ def label_market_mode(df):
             labels.append('BULL')
         elif trend < -0.02 and rsi < 45 and ema_cross < 0:
             labels.append('BEAR')
-        elif 40 <= rsi <= 70 and bb_position >= 0.3:
+        elif trend > 0 and ema_cross > 0 and 40 <= rsi <= 70 and bb_position >= 0.3:
+            # LATERAL_BULL requires a positive short-term trend and a bullish EMA cross.
+            # Without this, a 1h bounce in a downtrend (RSI 40-70 + upper BB) was
+            # mislabeled LATERAL_BULL and could override a BEAR regime.
             labels.append('LATERAL_BULL')
         else:
             labels.append('LATERAL')
@@ -439,7 +445,8 @@ def validate_vs_auto_adjust():
     if ml_mode != auto_adjust_mode:
         if ml_confidence > 0.80:
             print(f"\n⚠️ DISCREPANCIA DETECTADA")
-            print(f"   ML tiene {ml_confidence:.1%} confianza → Usar ML")
+            print(f"   ML tiene {ml_confidence:.1%} confianza → Discrepancia con alta confianza")
+            print(f"   (la decisión final la aplica auto-adjust-strategy.sh con guardas)")
             ml_preds['recommended_mode'] = ml_mode
             ml_preds['discrepancy'] = True
             ml_preds['reason'] = f"ML {ml_mode} vs Auto-Adjust {auto_adjust_mode}"

@@ -2,7 +2,8 @@
 # ════════════════════════════════════════════════════════
 # 🧠 ML Market Validator - Validación ML para Auto-Adjust
 # ════════════════════════════════════════════════════════
-# Ejecuta después de auto-adjust-strategy.sh para validar
+# Ejecuta dentro de auto-adjust-strategy.sh y solo reporta la validación.
+# No escribe configuración: el override final lo decide auto-adjust con guardas.
 # Uso: ./ml-market-validator.sh
 # ════════════════════════════════════════════════════════
 
@@ -11,7 +12,17 @@ WORKSPACE="${SCRIPT_DIR}/.."
 ML_DIR="${WORKSPACE}/ml"
 ML_PREDICTIONS="${ML_DIR}/market-predictions.json"
 AUTO_CONFIG="${SCRIPT_DIR}/market-mode.conf"
-DYNAMIC_CONFIG="${SCRIPT_DIR}/dynamic-config.env"
+
+# El clasificador necesita pandas/sklearn. El python3 del sistema no los tiene,
+# así que se usa el venv de Jesse cuando existe; ML_PYTHON permite forzarlo.
+ML_PYTHON="${ML_PYTHON:-}"
+if [ -z "$ML_PYTHON" ]; then
+    if [ -x "${WORKSPACE}/venv-jesse/bin/python3" ]; then
+        ML_PYTHON="${WORKSPACE}/venv-jesse/bin/python3"
+    else
+        ML_PYTHON="python3"
+    fi
+fi
 
 echo "╔═══════════════════════════════════════════════════════╗"
 echo "║  🧠 ML MARKET VALIDATOR                               ║"
@@ -25,8 +36,8 @@ echo ""
 echo "⏳ Paso 1/3: Ejecutando ML classifier..."
 
 # Primero predecir, luego validar
-python3 "${ML_DIR}/market-classifier.py" --predict
-python3 "${ML_DIR}/market-classifier.py" --validate
+"${ML_PYTHON}" "${ML_DIR}/market-classifier.py" --predict
+"${ML_PYTHON}" "${ML_DIR}/market-classifier.py" --validate
 
 if [ ! -f "$ML_PREDICTIONS" ]; then
     echo "❌ Error: ML no generó predicciones"
@@ -56,59 +67,32 @@ else
 fi
 
 echo "   Auto-Adjust: $AUTO_MODE"
-echo "   ML Recommended: $ML_MODE"
+echo "   ML (BTC) Recommended: $ML_MODE"
 echo "   BTC Confidence: $BTC_CONF"
 echo "   Discrepancy: $ML_DISCREPANCY"
 [ -n "$ML_REASON" ] && echo "   Reason: $ML_REASON"
 
 # ════════════════════════════════════════════════════════
-# PASO 3: ACTUALIZAR CONFIGURACIÓN SI HAY DISCREPANCIA
+# PASO 3: REPORTAR (no escribir configuración)
 # ════════════════════════════════════════════════════════
+# auto-adjust-strategy.sh es el único que aplica el override final.
+# Este validator solo calcula/reporta la validación para no tener dos escritores
+# de dynamic-config.env (causa de configs y JSON divergentes).
 
 echo ""
-echo "⏳ Paso 3/3: Aplicando validación..."
-
+echo "⏳ Paso 3/3: Reportando validación (no aplica config)..."
 if [ "$ML_DISCREPANCY" = "true" ]; then
-    # Hay discrepancia - verificar si ML tiene alta confianza
     BTC_CONF_NUM=$(python3 -c "import json; d=json.load(open('$ML_PREDICTIONS')); print(int(d['predictions'].get('BTC', {}).get('confidence', 0)*100))")
-    
     if [ "$BTC_CONF_NUM" -gt 80 ]; then
-        echo "⚠️ DISCREPANCIA: ML tiene >80% confianza"
-        echo "   Actualizando MARKET_MODE de $AUTO_MODE → $ML_MODE"
-        
-        # Actualizar dynamic-config.env con ML mode
-        if [ -f "$DYNAMIC_CONFIG" ]; then
-            # Parámetros coherentes con el modo que se va a aplicar (si solo se
-            # cambia MARKET_MODE, los TP/SL quedan desincronizados).
-            case "$ML_MODE" in
-                BULL)          V_TP1=3.0; V_TP2=6.0;  V_TP3=10.0; V_SL=4.0; V_POS=25; V_TRAIL=false ;;
-                BEAR)          V_TP1=1.8; V_TP2=3.5;  V_TP3=5.5;  V_SL=2.5; V_POS=10; V_TRAIL=false ;;
-                VOLATILE_BULL) V_TP1=3.5; V_TP2=7.0;  V_TP3=12.0; V_SL=5.0; V_POS=15; V_TRAIL=true  ;;
-                VOLATILE_BEAR) V_TP1=1.8; V_TP2=3.5;  V_TP3=5.5;  V_SL=2.5; V_POS=10; V_TRAIL=false ;;
-                *)             V_TP1=1.5; V_TP2=3.0;  V_TP3=5.0;  V_SL=3.5; V_POS=10; V_TRAIL=false ;;
-            esac
-            sed -i -E "s/^export TP1=.*/export TP1=${V_TP1}/; s/^export TP2=.*/export TP2=${V_TP2}/; s/^export TP3=.*/export TP3=${V_TP3}/; s/^export STOP_LOSS=.*/export STOP_LOSS=${V_SL}/; s/^export POSITION_SIZE=.*/export POSITION_SIZE=${V_POS}/; s/^export TRAILING_STOP=.*/export TRAILING_STOP=${V_TRAIL}/" "$DYNAMIC_CONFIG"
-            # Reemplazar MARKET_MODE
-            sed -i "s/^export MARKET_MODE=.*/export MARKET_MODE=\"$ML_MODE\"/" "$DYNAMIC_CONFIG"
-            
-            # Agregar nota de ML override
-            echo "" >> "$DYNAMIC_CONFIG"
-            echo "# ML Override: $ML_REASON" >> "$DYNAMIC_CONFIG"
-            echo "# ML Confidence: $BTC_CONF" >> "$DYNAMIC_CONFIG"
-        fi
-        
-        echo "✅ Configuración actualizada con ML override"
-        # NOTA: La notificación la hace auto-adjust-strategy.sh
+        echo "   ⚠️ DISCREPANCIA: ML tiene >80% confianza"
     else
-        echo "⚠️ DISCREPANCIA: ML tiene <80% confianza"
-        echo "   Manteniendo Auto-Adjust ($AUTO_MODE) por seguridad"
-        # NOTA: La notificación la hace auto-adjust-strategy.sh
+        echo "   ⚠️ DISCREPANCIA: ML tiene <80% confianza"
     fi
+    echo "   El override final lo decide auto-adjust-strategy.sh con guardas de modo."
 else
     echo "✅ ACUERDO: ML y Auto-Adjust coinciden en $ML_MODE"
-    echo "   Sin cambios necesarios"
-    # NOTA: La notificación la hace auto-adjust-strategy.sh
 fi
+echo "   Sin cambios en dynamic-config.env desde este script."
 
 echo ""
 echo "╔═══════════════════════════════════════════════════════╗"

@@ -240,17 +240,9 @@ def generate_training_data():
         # Features calculadas con data ANTES del trade
         risk_features = calculate_risk_features(historical_trades, target_coin=symbol)
         
-        # Hora del trade
-        ts = pd.to_datetime(current_trade.get('timestamp', datetime.now(timezone.utc)), format='mixed', utc=True)
-        hour = ts.hour
-        hour_sin = np.sin(2 * np.pi * hour / 24)
-        hour_cos = np.cos(2 * np.pi * hour / 24)
-        
-        # Combinar features
+        # Combinar features (sin reloj: el modelo aprendía horarios espurios)
         features = {
             **risk_features,
-            'hour_sin': hour_sin,
-            'hour_cos': hour_cos,
             'symbol': symbol
         }
         
@@ -295,7 +287,6 @@ def train_model(df=None):
         'loss_streak', 'loss_rate_24h', 'loss_rate_7d',
         'drawdown_24h', 'drawdown_7d', 'avg_loss_size', 'loss_volatility',
         'total_trades_24h', 'total_trades_7d',
-        'hour_sin', 'hour_cos',
         'coin_BTC', 'coin_ETH', 'coin_BNB', 'coin_SOL',
         'coin_LINK', 'coin_XRP', 'coin_AVAX'
     ]
@@ -340,7 +331,8 @@ def train_model(df=None):
         'precision': float(precision),
         'recall': float(recall),
         'trained_at': datetime.now().isoformat(),
-        'version': '1.0.0',
+        'version': '1.1.0',
+        'clock_features': False,  # hour_sin/hour_cos retirados (sesgo de reloj)
         'feature_cols': feature_cols,
         'classes': list(model.classes_),
         'n_samples': len(df),
@@ -407,15 +399,8 @@ def predict_risk(symbol='BTC'):
         print(f"LOW_RISK|NORMAL|40|Sin trades del bot para {symbol} (historial importado excluido)")
         return result
     
-    hour = datetime.now().hour
-    hour_sin = np.sin(2 * np.pi * hour / 24)
-    hour_cos = np.cos(2 * np.pi * hour / 24)
-    
-    features = {
-        **risk_features,
-        'hour_sin': hour_sin,
-        'hour_cos': hour_cos
-    }
+    info_hour = datetime.now().hour  # sólo telemetría, NO entra al modelo
+    features = {**risk_features}
     
     for coin in COINS:
         features[f'coin_{coin}'] = 1 if coin == symbol else 0
@@ -449,7 +434,7 @@ def predict_risk(symbol='BTC'):
             'loss_rate_24h': risk_features.get('loss_rate_24h', 0),
             'drawdown_24h': risk_features.get('drawdown_24h', 0),
             'drawdown_7d': risk_features.get('drawdown_7d', 0),
-            'hour': hour
+            'hour': info_hour
         }
     }
     

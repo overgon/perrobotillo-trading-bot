@@ -11,7 +11,27 @@ WORKSPACE="${SCRIPT_DIR}/.."
 CONFIG_FILE="${SCRIPT_DIR}/market-mode.conf"
 
 # Crear directorio de estado
-mkdir -p "${SCRIPT_DIR}/state"
+STATE_DIR="${SCRIPT_DIR}/state"
+mkdir -p "$STATE_DIR"
+
+# Modificadores usados por auto-adjust-strategy.sh:
+# --no-state: el auto-adjust es dueño del state/last-market-mode.txt (cooldown)
+# --no-alert: el auto-adjust envía la notificación final única
+UPDATE_STATE="true"
+SEND_ALERT="true"
+for arg in "$@"; do
+    case "$arg" in
+        --no-state) UPDATE_STATE="false" ;;
+        --no-alert) SEND_ALERT="false" ;;
+    esac
+done
+
+EMA_CACHE="${STATE_DIR}/ema-cache.env"
+STATE_FILE="${STATE_DIR}/last-market-mode.txt"
+LAST_MODE=""
+if [ -f "$STATE_FILE" ]; then
+    LAST_MODE=$(cat "$STATE_FILE" 2>/dev/null || echo "")
+fi
 
 echo "╔═══════════════════════════════════════════════════════╗"
 echo "║  📊 MARKET SENTIMENT ANALYZER                         ║"
@@ -60,48 +80,66 @@ echo "   ✅ F&G: ${FG_VALUE} (${FG_CLASS})"
 
 # Obtener EMA20 y EMA50 (calculado simple con últimos 50 días)
 echo "   Calculando EMAs..."
+EMA_OK="false"
+EMA_SOURCE="none"
+
 EMA_DATA=$(curl -s --max-time 10 "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=50")
 
 if [ -n "$EMA_DATA" ]; then
-    # Calcular EMA20 y EMA50 con Python
-    read EMA20 EMA50 <<< $(python3 << PYEOF
+    EMA_READ=$(python3 << PYEOF
 import json
 import sys
 
-data = json.loads('''$EMA_DATA''')
-closes = [float(k[4]) for k in data]
+try:
+    data = json.loads('''$EMA_DATA''')
+    closes = [float(k[4]) for k in data]
+    if len(closes) < 50:
+        raise ValueError(f"solo {len(closes)} velas")
 
-# EMA20
-ema20 = sum(closes[:20]) / 20
-for i in range(20, len(closes)):
-    ema20 = (closes[i] * (2/21)) + (ema20 * (19/21))
+    # EMA20
+    ema20 = sum(closes[:20]) / 20
+    for i in range(20, len(closes)):
+        ema20 = (closes[i] * (2/21)) + (ema20 * (19/21))
 
-# EMA50
-ema50 = sum(closes[:50]) / 50 if len(closes) >= 50 else ema20
-for i in range(50, len(closes)):
-    ema50 = (closes[i] * (2/51)) + (ema50 * (49/51))
+    # EMA50
+    ema50 = sum(closes[:50]) / 50
+    for i in range(50, len(closes)):
+        ema50 = (closes[i] * (2/51)) + (ema50 * (49/51))
 
-print(f"{ema20:.2f} {ema50:.2f}")
+    print(f"{ema20:.2f} {ema50:.2f}")
+except Exception as exc:
+    print(f"ERROR: {exc}", file=sys.stderr)
+    sys.exit(1)
 PYEOF
-)
-else
-    # Fallback: fetch only 20 klines (smaller, faster) and use SMA
-    EMA_FALLBACK=$(curl -s --max-time 8 "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=20")
-    if [ -n "$EMA_FALLBACK" ]; then
-        read EMA20 EMA50 <<< $(python3 << PFEOF
-import json
-data = json.loads('''$EMA_FALLBACK''')
-closes = [float(k[4]) for k in data]
-sma = sum(closes) / len(closes)  # SMA like EMA proxy
-print(f"{sma:.2f} {sma:.2f}")
-PFEOF
-)
-        # If still empty, use SMA20 as EMA20 and BTC_PRICE as EMA50
-        [ -z "$EMA20" ] && EMA20=$sma && EMA50=$BTC_PRICE
-    else
-        EMA20=$BTC_PRICE
-        EMA50=$BTC_PRICE
+) || EMA_READ=""
+
+    if [ -n "$EMA_READ" ]; then
+        read EMA20 EMA50 <<< "$EMA_READ"
+        if [ -n "$EMA20" ] && [ -n "$EMA50" ]; then
+            EMA_OK="true"
+            EMA_SOURCE="live"
+            # Cachear los EMAs válidos: si la próxima consulta falla,
+            # no caemos a EMA=price (que falseaba el BEAR).
+            printf 'EMA20=%s\nEMA50=%s\nEMA_TS=%s\n' "$EMA20" "$EMA50" "$(date +%s)" > "$EMA_CACHE"
+        fi
     fi
+fi
+
+if [ "$EMA_OK" != "true" ] && [ -f "$EMA_CACHE" ]; then
+    # shellcheck disable=SC1090
+    . "$EMA_CACHE"
+    CACHE_AGE_H=$(( ( $(date +%s) - ${EMA_TS:-0} ) / 3600 ))
+    if [ -n "$EMA20" ] && [ -n "$EMA50" ] && [ "$CACHE_AGE_H" -le 6 ]; then
+        EMA_OK="true"
+        EMA_SOURCE="cache"
+        echo "   ⚠️  EMA no disponible en vivo; usando caché de $(date -d "@${EMA_TS:-0}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo 'datos previos')"
+    else
+        echo "   ⚠️  Caché de EMA demasiado vieja (${CACHE_AGE_H}h); se mantendrá el modo anterior"
+    fi
+fi
+
+if [ "$EMA_OK" != "true" ]; then
+    echo "   ⚠️  No se pudieron obtener EMA20/EMA50; se mantendrá el modo anterior"
 fi
 
 # Calcular RSI (14 días)
@@ -194,6 +232,18 @@ elif [ "$(echo "$RSI_F > 70" | bc -l 2>/dev/null)" = "1" ]; then
 elif [ "$(echo "$RSI_F < 30" | bc -l 2>/dev/null)" = "1" ]; then
     MARKET_MODE="VOLATILE_BEAR"
     MARKET_REASON="RSI < 30 (sobreventa)"
+fi
+
+# Si no hay EMA válida, no evalúemos ningún régimen: mantener el último modo.
+# Antes esto caía a EMA=price y producía VOLATILE_BEAR falso.
+if [ "$EMA_OK" != "true" ]; then
+    if [ -z "$LAST_MODE" ]; then LAST_MODE="LATERAL"; fi
+    MARKET_MODE="$LAST_MODE"
+    MARKET_REASON="EMA no disponible; se mantiene el modo anterior ($LAST_MODE)"
+    EMA20="N/A"
+    EMA50="N/A"
+elif [ "$EMA_SOURCE" = "cache" ]; then
+    MARKET_REASON="${MARKET_REASON} [EMA desde caché]"
 fi
 
 echo "   🎯 MODO DETECTADO: ${MARKET_MODE}"
@@ -306,14 +356,8 @@ echo "   Trailing Stop: ${TRAILING}"
 echo ""
 echo "✅ Market sentiment analysis completed"
 
-# Enviar alerta por Telegram si cambió el modo
-STATE_FILE="${SCRIPT_DIR}/state/last-market-mode.txt"
-LAST_MODE=""
-if [ -f "$STATE_FILE" ]; then
-    LAST_MODE=$(cat "$STATE_FILE")
-fi
-
-if [ "$LAST_MODE" != "$MARKET_MODE" ] && [ -n "$LAST_MODE" ]; then
+# Enviar alerta por Telegram si cambió el modo (solo si no se pidió --no-alert)
+if [ "$SEND_ALERT" = "true" ] && [ -n "$LAST_MODE" ] && [ "$LAST_MODE" != "$MARKET_MODE" ]; then
     echo ""
     echo "⚠️  CAMBIO DE MODO DETECTADO: ${LAST_MODE} → ${MARKET_MODE}"
     
@@ -326,7 +370,9 @@ TP1/TP2/TP3: +${TP1}%/+${TP2}%/+${TP3}% | SL: -${SL}% | Pos: ${POSITION_SIZE}% �
     fi
 fi
 
-# Guardar modo actual
-echo "$MARKET_MODE" > "$STATE_FILE"
+# Guardar modo actual (--no-state lo deja en auto-adjust-strategy.sh)
+if [ "$UPDATE_STATE" = "true" ]; then
+    echo "$MARKET_MODE" > "$STATE_FILE"
+fi
 
 exit 0

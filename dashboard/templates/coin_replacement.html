@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Perrobotillo — Reemplazo de Moneda</title>
+    <link rel="icon" href="{{ url_for('static', filename='avatars/favicon-32x32.png') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v={{ range(1000, 9999)|random }}">
+    <style>
+        body { font-family: 'Rajdhani', sans-serif; background: #070712; color: #d8e6ff; margin: 0; padding: 24px; }
+        .cr-wrap { max-width: 1180px; margin: 0 auto; }
+        .cr-head { display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:18px; }
+        .cr-title { font-family:'Orbitron',sans-serif; font-size:26px; color:#00f0ff; text-shadow:0 0 14px #00f0ff55; margin:0; }
+        .cr-back { color:#8fa7c8; text-decoration:none; border:1px solid #24405c; padding:8px 14px; border-radius:6px; }
+        .cr-card { background:linear-gradient(145deg,#0d1424,#0a0f1c); border:1px solid #1d3a55; border-radius:10px; padding:18px; margin-bottom:16px; box-shadow:0 0 24px #001a2d88; }
+        .cr-row { display:flex; gap:12px; flex-wrap:wrap; align-items:end; }
+        .cr-field { display:flex; flex-direction:column; gap:6px; }
+        .cr-label { font-size:12px; letter-spacing:1px; color:#7f97b8; text-transform:uppercase; }
+        input, button { font-family:'Rajdhani',sans-serif; font-size:15px; }
+        input[type=month], input[type=text] { background:#070d18; color:#d8e6ff; border:1px solid #2b4a68; border-radius:5px; padding:9px 11px; }
+        .cr-btn { background:#00bcd4; color:#04121a; border:0; border-radius:5px; padding:10px 20px; font-weight:700; cursor:pointer; text-transform:uppercase; letter-spacing:1px; }
+        .cr-btn:disabled { background:#22384a; color:#688096; cursor:not-allowed; }
+        .cr-btn.danger { background:#ff4d6d; color:#1a0308; }
+        .cr-guard { border-left:4px solid #ffb300; background:#2a1e07; padding:12px 16px; border-radius:5px; margin-bottom:16px; }
+        .cr-guard.ok { border-color:#00e676; background:#082a17; }
+        .cr-worst { display:flex; gap:28px; flex-wrap:wrap; align-items:center; }
+        .cr-big { font-family:'Orbitron',sans-serif; font-size:38px; color:#ff4d6d; }
+        .cr-metric { font-size:18px; }
+        .cr-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; }
+        .cr-cand { border:1px solid #24405c; border-radius:8px; padding:14px; background:#0a1322; cursor:pointer; }
+        .cr-cand.selected { border-color:#00f0ff; box-shadow:0 0 18px #00f0ff44; }
+        .cr-cand h3 { margin:0 0 8px; font-family:'Orbitron',sans-serif; color:#00f0ff; }
+        .cr-score { float:right; color:#ffd54f; font-weight:700; }
+        .cr-kv { display:flex; justify-content:space-between; font-size:14px; border-bottom:1px dashed #1b3046; padding:3px 0; }
+        .cr-reasons { font-size:12px; color:#8fa7c8; margin-top:8px; line-height:1.35; }
+        .pos { color:#00e676; } .neg { color:#ff4d6d; }
+        pre.cr-log { background:#05090f; border:1px solid #1d3a55; border-radius:6px; padding:12px; max-height:280px; overflow:auto; font-size:12px; white-space:pre-wrap; }
+        .cr-hint { font-size:13px; color:#7f97b8; }
+        table.cr-list { width:100%; border-collapse:collapse; font-size:14px; }
+        table.cr-list td { border-bottom:1px solid #172b40; padding:5px 8px; }
+    </style>
+</head>
+<body>
+<div class="cr-wrap">
+    <div class="cr-head">
+        <h1 class="cr-title">🪙 COIN REPLACEMENT PIPELINE</h1>
+        <a class="cr-back" href="/">← VOLVER AL DASHBOARD</a>
+    </div>
+
+    <div id="guard" class="cr-guard">Cargando guard de ejecución…</div>
+
+    <section class="cr-card">
+        <h2 class="cr-card-title" style="margin-top:0">1️⃣ ANÁLISIS DEL MES</h2>
+        <div class="cr-row">
+            <div class="cr-field">
+                <span class="cr-label">Mes a evaluar</span>
+                <input type="month" id="month" value="{{ default_month }}">
+            </div>
+            <button class="cr-btn" id="analyzeBtn">ANALIZAR</button>
+            <span class="cr-hint" id="stamp"></span>
+        </div>
+        <div id="analysisError" class="neg" style="margin-top:10px"></div>
+    </section>
+
+    <section class="cr-card" id="worstCard" style="display:none">
+        <h2 class="cr-card-title" style="margin-top:0">2️⃣ PEOR MONEDA DEL MES</h2>
+        <div class="cr-worst">
+            <div><div class="cr-label">Moneda</div><div class="cr-big" id="worstCoin">—</div></div>
+            <div><div class="cr-label">PnL del mes</div><div class="cr-metric neg" id="worstPnl">—</div></div>
+            <div><div class="cr-label">Patas registradas</div><div class="cr-metric" id="worstLegs">—</div></div>
+            <div style="flex:1"><div class="cr-label">PnL por moneda</div><div id="pnlList" class="cr-hint"></div></div>
+        </div>
+    </section>
+
+    <section class="cr-card" id="candCard" style="display:none">
+        <h2 class="cr-card-title" style="margin-top:0">3️⃣ TOP 3 CANDIDATAS (Binance, 24h + 30d)</h2>
+        <div class="cr-grid" id="candidates"></div>
+        <div class="cr-hint" id="candError" style="margin-top:10px"></div>
+    </section>
+
+    <section class="cr-card" id="applyCard" style="display:none">
+        <h2 class="cr-card-title" style="margin-top:0">4️⃣ APLICAR CAMBIOS DESDE LA GUI</h2>
+        <div class="cr-row">
+            <div class="cr-field">
+                <span class="cr-label">Candidata seleccionada</span>
+                <input type="text" id="selectedCoin" value="—" readonly>
+            </div>
+            <div class="cr-field">
+                <span class="cr-label">Escribe la moneda para confirmar</span>
+                <input type="text" id="confirm" placeholder="Ej. NEAR" autocomplete="off">
+            </div>
+            <button class="cr-btn danger" id="applyBtn" disabled>APLICAR CAMBIOS</button>
+        </div>
+        <p class="cr-hint">La aplicación reentrena el ML, crea el state de 3 slots, actualiza config/whitelist/dashboard y deja el cron para agregar manualmente. El guard de fecha debe estar habilitado.</p>
+        <div id="jobInfo" style="margin:10px 0"></div>
+        <pre class="cr-log" id="log">Sin ejecuciones en esta sesión.</pre>
+    </section>
+</div>
+
+<script>
+let analysis = null;
+let selected = null;
+let pollTimer = null;
+
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = (v) => (v < 0 ? '−$' : '$') + Math.abs(Number(v)).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+const cls = (v) => Number(v) >= 0 ? 'pos' : 'neg';
+
+function renderGuard(g) {
+    const el = document.getElementById('guard');
+    el.textContent = g.message || '';
+    el.className = 'cr-guard' + (g.allowed ? ' ok' : '');
+    if (g.test_mode) el.textContent += ' (test_mode)';
+    updateApplyButton();
+}
+
+function renderAnalysis(data) {
+    analysis = data;
+    selected = null;
+    document.getElementById('stamp').textContent = 'Snapshot ' + data.id + ' · ' + data.generated_at;
+    document.getElementById('analysisError').textContent = '';
+    document.getElementById('worstCard').style.display = '';
+    document.getElementById('candCard').style.display = '';
+    document.getElementById('applyCard').style.display = '';
+    document.getElementById('worstCoin').textContent = data.worst.symbol;
+    document.getElementById('worstPnl').textContent = money(data.worst.pnl);
+    document.getElementById('worstLegs').textContent = data.worst.legs;
+    document.getElementById('pnlList').innerHTML = Object.entries(data.pnl_by_coin)
+        .map(([c,v]) => esc(c) + ' ' + money(v)).join(' · ');
+    document.getElementById('candError').textContent = data.candidate_error || '';
+
+    const grid = document.getElementById('candidates');
+    grid.innerHTML = '';
+    (data.candidates || []).forEach((c, i) => {
+        const div = document.createElement('div');
+        div.className = 'cr-cand';
+        div.innerHTML =
+            '<h3>' + (i+1) + '. ' + esc(c.symbol) + '<span class="cr-score">score ' + esc(c.score) + '</span></h3>' +
+            '<div class="cr-kv"><span>Precio</span><span>$' + esc(c.price) + '</span></div>' +
+            '<div class="cr-kv"><span>Volumen 24h</span><span>$' + Number(c.volume_24h).toLocaleString('en-US') + '</span></div>' +
+            '<div class="cr-kv"><span>24h</span><span class="' + cls(c.change_24h) + '">' + esc(c.change_24h) + '%</span></div>' +
+            '<div class="cr-kv"><span>7d / 30d</span><span class="' + cls(c.change_30d) + '">' + esc(c.change_7d) + '% / ' + esc(c.change_30d) + '%</span></div>' +
+            '<div class="cr-kv"><span>RSI14 / ATR%</span><span>' + esc(c.rsi14) + ' / ' + esc(c.atr_pct) + '%</span></div>' +
+            '<div class="cr-kv"><span>Tendencia</span><span>' + (c.trend_up ? 'ALCISTA ✅' : 'no confirmada') + '</span></div>' +
+            '<div class="cr-reasons">' + (c.reasons || []).map(esc).join(' · ') + '</div>';
+        div.onclick = () => selectCandidate(c.symbol, div);
+        grid.appendChild(div);
+    });
+    document.getElementById('selectedCoin').value = '—';
+    document.getElementById('confirm').value = '';
+    renderGuard(data.guard || {});
+}
+
+function selectCandidate(symbol, div) {
+    selected = symbol;
+    document.querySelectorAll('.cr-cand').forEach(el => el.classList.remove('selected'));
+    div.classList.add('selected');
+    document.getElementById('selectedCoin').value = symbol;
+    document.getElementById('confirm').placeholder = 'Escribe ' + symbol;
+    updateApplyButton();
+}
+
+function updateApplyButton() {
+    const btn = document.getElementById('applyBtn');
+    const conf = document.getElementById('confirm').value.trim().toUpperCase();
+    const guardOk = analysis && analysis.guard && analysis.guard.allowed;
+    btn.disabled = !(selected && conf === selected && guardOk);
+}
+
+async function loadAnalysis() {
+    const month = document.getElementById('month').value;
+    document.getElementById('analysisError').textContent = 'Analizando…';
+    try {
+        const r = await fetch('/api/coin-replacement/analysis?month=' + encodeURIComponent(month));
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
+        renderAnalysis(data);
+    } catch (e) {
+        document.getElementById('analysisError').textContent = 'ERROR: ' + e.message;
+    }
+}
+
+async function applyChanges() {
+    if (!analysis || !selected) return;
+    const btn = document.getElementById('applyBtn');
+    btn.disabled = true;
+    document.getElementById('jobInfo').textContent = 'Iniciando…';
+    try {
+        const r = await fetch('/api/coin-replacement/apply', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({snapshot_id: analysis.id, candidate: selected,
+                                  confirmation: document.getElementById('confirm').value.trim().toUpperCase()})
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
+        document.getElementById('jobInfo').textContent = 'Job ' + data.job_id + ' — ' + data.status;
+        pollJob(data.job_id);
+    } catch (e) {
+        document.getElementById('jobInfo').textContent = 'ERROR: ' + e.message;
+        updateApplyButton();
+    }
+}
+
+function pollJob(jobId) {
+    if (pollTimer) clearInterval(pollTimer);
+    const tick = async () => {
+        try {
+            const r = await fetch('/api/coin-replacement/job/' + jobId);
+            const j = await r.json();
+            document.getElementById('jobInfo').textContent = 'Job ' + jobId + ' — ' + j.status + (j.returncode != null ? ' (rc ' + j.returncode + ')' : '');
+            if (j.log) document.getElementById('log').textContent = j.log;
+            if (j.status !== 'running') {
+                clearInterval(pollTimer); pollTimer = null;
+                if (analysis) { const g = await (await fetch('/api/coin-replacement/analysis?month=' + encodeURIComponent(analysis.month))).json(); analysis = g; }
+                updateApplyButton();
+            }
+        } catch (e) {
+            document.getElementById('log').textContent += '\nError al consultar job: ' + e.message;
+        }
+    };
+    tick();
+    pollTimer = setInterval(tick, 2000);
+}
+
+document.getElementById('analyzeBtn').onclick = loadAnalysis;
+document.getElementById('applyBtn').onclick = applyChanges;
+document.getElementById('confirm').oninput = updateApplyButton;
+renderGuard({{ guard|tojson }});
+loadAnalysis();
+</script>
+</body>
+</html>

@@ -1853,3 +1853,128 @@ body::before {
   background: rgba(248,113,113,0.08);
   color: #fecaca;
 }
+
+/* ════════════════════════════════════════════════════════
+   COMPACT SLOTS — desktop (8 filas x 3 chips)
+   ════════════════════════════════════════════════════════ */
+.slots-section .cyber-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.slots-toggle {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid rgba(148,163,184,0.35);
+  color: #94a3b8;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.slots-cb-badge {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 4px 9px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.slots-cb-badge.off {
+  border: 1px solid rgba(148,163,184,0.25);
+  color: #94a3b8;
+}
+.slots-cb-badge.on {
+  border: 1px solid rgba(248,113,113,0.6);
+  background: rgba(248,113,113,0.10);
+  color: #fecaca;
+  animation: emergency-badge-pulse 1.5s ease-in-out infinite;
+}
+.slots-grid:has(.slot-row) {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slot-row {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: stretch;
+  gap: 8px;
+}
+.slot-coin-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Orbitron', monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: #00f3ff;
+  border: 1px solid rgba(0,243,255,0.25);
+  border-radius: 6px;
+  background: rgba(0,243,255,0.05);
+}
+.slot-minis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.slot-mini {
+  position: relative;
+  min-height: 62px;
+  padding: 5px 9px 8px;
+  border-radius: 6px;
+  background: rgba(0,0,0,0.4);
+  border: 1px solid rgba(148,163,184,0.25);
+  overflow: hidden;
+}
+.slot-mini.ready { border-color: rgba(252,238,10,0.7); }
+.slot-mini.closed { opacity: 0.65; }
+.slot-mini.profit { border-color: rgba(10,255,0,0.6); }
+.slot-mini.loss { border-color: rgba(255,0,60,0.6); }
+.slot-mini.emergency-pause {
+  border-color: #FF6B35;
+  background: rgba(255,107,53,0.15);
+  box-shadow: 0 0 14px rgba(255,107,53,0.35);
+}
+.mini-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #94a3b8;
+}
+.mini-pnl {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #e2e8f0;
+}
+.slot-mini.ready .mini-pnl { color: #facc15; }
+.slot-mini.emergency-pause .mini-pnl { color: #FF8C42; }
+.slot-mini.profit .mini-pnl { color: #00ff88; }
+.slot-mini.loss .mini-pnl { color: #ff3366; }
+.mini-detail {
+  font-size: 10px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mini-bar {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 3px;
+  background: rgba(255,255,255,0.07);
+}
+.mini-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #00f3ff, #00ff88);
+}
+.slot-mini.loss .mini-bar i {
+  background: linear-gradient(90deg, #ff3366, #a855f7);
+}

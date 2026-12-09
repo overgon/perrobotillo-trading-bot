@@ -4,11 +4,12 @@
 # ║  Wrapper NATIVO (sin Docker) para el Raspberry Pi.                ║
 # ╚═══════════════════════════════════════════════════════════════════╝
 #
-# Uso:  ci-cd-cron.sh <daily|optimize|ml-retrain|deploy-gate>
+# Uso:  ci-cd-cron.sh <daily|optimize|ml-retrain|outcome-retrain|deploy-gate>
 #
 #   daily       Mon-Sat 05:05 → backtest 90d + CI gate + alerta Telegram
 #   optimize    Dom     03:00 → Optuna 50 trials
-#   ml-retrain  Dom     05:00 → reentrenamiento RF por moneda (Jesse)
+#   ml-retrain  Dom     05:00 → reentrenamiento RF por moneda (Jesse) + outcome
+#   outcome-retrain     → solo el modelo de outcome + paridad/drift (issue #77)
 #   deploy-gate Dom     07:00 → lee el gate y reporta (no auto-commit)
 #
 # Todas las salidas quedan en /home/overgon/.openclaw/logs/ci-cd-<fase>.log
@@ -18,6 +19,7 @@ set -uo pipefail
 
 WORKSPACE="${WORKSPACE:-$HOME/.openclaw/workspace}"
 PYTHON="$WORKSPACE/venv-jesse/bin/python3"
+OUTCOME_PY="$WORKSPACE/venv/bin/python3"   # tiene ccxt para el check de paridad
 LOG_DIR="/home/overgon/.openclaw/logs"
 LOG_FILE="$LOG_DIR/ci-cd-${1:-daily}.log"
 NOTIFY="$WORKSPACE/crypto-bots/notify.sh"
@@ -38,6 +40,45 @@ notify_telegram() {
     else
         log "⚠️  notify.sh no encontrado: $NOTIFY"
     fi
+}
+
+# Paso 4 de #77: reentrenar el modelo de outcome, verificar paridad y drift.
+# Se llama desde ml-retrain y desde la fase outcome-retrain (prueba/manual).
+retrain_outcome() {
+    local meta="$WORKSPACE/ml/outcome_features.json"
+    local old_auc new_auc
+
+    old_auc=$("$OUTCOME_PY" -c "import json;print(json.load(open('$meta')).get('pooled_auc',0))" 2>/dev/null || echo 0)
+    log "▶ Reentrenamiento modelo de outcome (TP/SL, AUC previo $old_auc)"
+
+    if ! "$PYTHON" research/train_outcome_model.py --save >>"$LOG_FILE" 2>&1; then
+        log "❌ reentrenamiento del outcome falló"
+        notify_telegram "ci-cd-outcome-error" "🚨 *CI/CD outcome* — reentrenamiento falló. Ver ci-cd-ml-retrain.log"
+        return 1
+    fi
+
+    new_auc=$("$OUTCOME_PY" -c "import json;print(json.load(open('$meta')).get('pooled_auc',0))" 2>/dev/null || echo 0)
+    log "✅ outcome reentrenado (AUC $old_auc → $new_auc)"
+
+    if ! "$OUTCOME_PY" scripts/verify_outcome_model_parity.py --coin BTC >>"$LOG_FILE" 2>&1; then
+        log "❌ paridad del outcome falló"
+        notify_telegram "ci-cd-outcome-parity" "🚨 *CI/CD outcome* — paridad wrapper/entrenamiento rota. Revisar antes de operar."
+        return 1
+    fi
+
+    if ! "$OUTCOME_PY" scripts/check-outcome-model-drift.py >>"$LOG_FILE" 2>&1; then
+        log "❌ drift del outcome fuera de rango"
+        notify_telegram "ci-cd-outcome-drift" "⚠️ *CI/CD outcome* — distribución de p o AUC degradada. Revisar ci-cd-ml-retrain.log"
+        return 1
+    fi
+
+    # caida > 0.05 de AUC respecto al modelo anterior requiere revision humana
+    if ! "$OUTCOME_PY" -c "import sys;sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) - 0.05 else 1)" "$old_auc" "$new_auc"; then
+        log "⚠️ AUC cayó más de 0.05 ($old_auc → $new_auc)"
+        notify_telegram "ci-cd-outcome-auc" "⚠️ *CI/CD outcome* — AUC cayó de $old_auc a $new_auc. Revisar antes de seguir."
+        return 1
+    fi
+    return 0
 }
 
 cd "$WORKSPACE" || { log "❌ no existe $WORKSPACE"; exit 1; }
@@ -89,10 +130,21 @@ case "$PHASE" in
     log "▶ Reentrenamiento ML ($START → $END)"
     if "$PYTHON" research/jesse_ml_train.py --coins ALL --start "$START" --end "$END" --model rf --fast --quiet >>"$LOG_FILE" 2>&1; then
         log "✅ Reentrenamiento completo"
-        notify_telegram "ci-cd-retrain-ok" "🧠 *CI/CD ml-retrain* — modelos reentrenados ($START → $END)."
+        if ! retrain_outcome; then
+            exit 1
+        fi
+        notify_telegram "ci-cd-retrain-ok" "🧠 *CI/CD ml-retrain* — modelos Jesse + outcome reentrenados ($START → $END)."
     else
         log "❌ Reentrenamiento falló"
         notify_telegram "ci-cd-retrain-error" "🚨 *CI/CD ml-retrain* — falló. Ver logs/ci-cd-ml-retrain.log"
+        exit 1
+    fi
+    ;;
+
+  outcome-retrain)
+    if retrain_outcome; then
+        notify_telegram "ci-cd-outcome-ok" "🧠 *CI/CD outcome* — modelo reentrenado, paridad y drift OK (issue #77)."
+    else
         exit 1
     fi
     ;;
@@ -112,7 +164,7 @@ case "$PHASE" in
     ;;
 
   *)
-    echo "Uso: $0 <daily|optimize|ml-retrain|deploy-gate>" >&2
+    echo "Uso: $0 <daily|optimize|ml-retrain|outcome-retrain|deploy-gate>" >&2
     exit 2
     ;;
 esac
