@@ -664,21 +664,20 @@ def generate_report():
         for alert in system['alerts']:
             lines.append(f"⚠️ {alert}")
 
-    # Honeygain: solo en el reporte de las 9 AM (hora local)
-    if datetime.now().hour == 9:
-        lines.append("")
-        lines.append("🍯 **HONEYGAIN**")
-        if not honeygain['installed']:
-            lines.append("No instalado")
-        elif honeygain['active']:
-            up = f"up {honeygain['uptime']}" if honeygain['uptime'] else "activo"
-            lines.append(f"Estado: ✅ {up} | Reinicios: {honeygain['restarts']}")
-            lines.append(f"RAM: {honeygain['rss_mb']:.0f} MB | CPU: {honeygain['cpu_pct']:.1f}% "
-                         f"| Red: ↓{honeygain['rx_mb']:.1f} MB ↑{honeygain['tx_mb']:.1f} MB")
-        else:
-            lines.append(f"Estado: ⚠️ {honeygain['state']}")
-        for alert in honeygain['alerts']:
-            lines.append(f"⚠️ {alert}")
+    # Honeygain: incluido en cada reporte diario
+    lines.append("")
+    lines.append("🍯 **HONEYGAIN**")
+    if not honeygain['installed']:
+        lines.append("No instalado")
+    elif honeygain['active']:
+        up = f"up {honeygain['uptime']}" if honeygain['uptime'] else "activo"
+        lines.append(f"Estado: ✅ {up} | Reinicios: {honeygain['restarts']}")
+        lines.append(f"RAM: {honeygain['rss_mb']:.0f} MB | CPU: {honeygain['cpu_pct']:.1f}% "
+                     f"| Red: ↓{honeygain['rx_mb']:.1f} MB ↑{honeygain['tx_mb']:.1f} MB")
+    else:
+        lines.append(f"Estado: ⚠️ {honeygain['state']}")
+    for alert in honeygain['alerts']:
+        lines.append(f"⚠️ {alert}")
 
     lines.append("━━━━━━━━━━━━━━━━━━━━━━")
     lines.append("🤖 Perrobotillo v2.1")
