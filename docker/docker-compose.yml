@@ -36,20 +36,5 @@ services:
       - ./postgres-data:/var/lib/postgresql/data
     container_name: postgres
 
-  ### Honeygain ################################################
-  # Docker-rpi5-v3: unique device name to avoid "Network Overused" conflict
-  # with old Docker myPi5-b / Docker myPi3 devices on same public IP
-  # env_file loads credentials from /home/overgon/.honeygain.env (never in git)
-  # ${VAR} interpolation reads from .env (git-ignored) at compose startup
-  honeygain:
-    image: honeygain/honeygain:latest
-    container_name: honeygain-rpi5-v2
-    restart: unless-stopped
-    network_mode: host
-    working_dir: /app
-    env_file:
-      - /home/overgon/.honeygain.env
-    command: ["-tou-accept", "-email", "${HONEYGAIN_EMAIL}", "-pass", "${HONEYGAIN_PASS}", "-device", "Docker-rpi5-v3"]
-
 volumes:
   postgres-data:

@@ -14,8 +14,8 @@ ALERTS_STATE="$WORKSPACE/crypto-bots/alerts-state.json"
 # ════════════════════════════════════════════════════════
 
 MAX_CONSECUTIVE_LOSSES=5      # Alertar después de 5 pérdidas seguidas
-MIN_WINRATE_THRESHOLD=40      # Alertar si WR < 40% en últimos 10 trades
-DAILY_LOSS_ALERT=2.0          # Alertar si pérdida diaria > 2% (antes del límite de 3%)
+MIN_WINRATE_THRESHOLD=25      # Alertar si WR < 25% en últimos 10 trades
+DAILY_LOSS_ALERT=2.5          # Alertar si pérdida diaria > 2.5 USDT (antes del límite de 3%)
 CHECK_INTERVAL_MINUTES=30     # Revisar cada 30 minutos
 
 # ════════════════════════════════════════════════════════
@@ -193,7 +193,9 @@ try:
         try:
             ts_str = t.get('timestamp', '')
             # Manejar diferentes formatos de timestamp
-            for fmt in ['%Y-%m-%dT%H:%M:%S%z', '%Y-%m-%dT%H:%M:%S.%f%z', '%Y-%m-%dT%H:%M:%S']:
+            for fmt in ['%Y-%m-%dT%H:%M:%S%z', '%Y-%m-%dT%H:%M:%S.%f%z',
+                        '%Y-%m-%dT%H:%M:%S', '%Y-%m-%dT%H:%M:%S.%f',
+                        '%Y-%m-%d %H:%M:%S']:
                 try:
                     ts = datetime.strptime(ts_str, fmt)
                     break

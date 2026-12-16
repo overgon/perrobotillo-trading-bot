@@ -34,8 +34,8 @@ extract_coin_pnl() {
     
     # Formato real del daily report: "🟢 BTC: $+3.80" o "🔴 BTC: $-1.45"
     local pnl=$(grep -a "^.*${coin}:" "$report_file" 2>/dev/null | \
-        grep -oE '[+-]?\$[+-]?[\d]+\.?[\d]*' | \
-        head -1 | tr -d '$' | sed 's/^[+-]//')
+        grep -oE '[+-]?[0-9]+\.?[0-9]*' | \
+        head -1)
     
     if [ -z "$pnl" ] || [ "$pnl" == "" ]; then
         echo "0"
@@ -48,16 +48,18 @@ extract_coin_pnl() {
 count_monthly_trades() {
     local coin=$1
     local year_month=$2
-    local log_file="$LOGS_DIR/trade-${coin}.log"
+    local log_file="$LOGS_DIR/trading-${coin}.log"
     
     if [ ! -f "$log_file" ]; then
         echo "0"
         return
     fi
     
-    # Contar cierres de trades (TP1, TP2, TP3, SL, Trailing Stop)
+    # Contar cierres de trades (TP1, TP2, TP3, SL, Trailing Stop).
+    # NOTA: "Slot cerrado" es la confirmación de la misma clausura SL que ya se
+    # cuenta en "SL HIT"; contar ambos duplica la cantidad de trades.
     local count=$(grep -a "\[${year_month}-" "$log_file" 2>/dev/null | \
-        grep -acE "(TP[123] HIT|SL HIT|Trailing stop|Slot cerrado)" || echo "0")
+        grep -acE "(TP[123] HIT|SL HIT|Trailing stop)" || echo "0")
     
     echo "$count"
 }
@@ -66,7 +68,7 @@ count_monthly_trades() {
 calculate_win_rate() {
     local coin=$1
     local year_month=$2
-    local log_file="$LOGS_DIR/trade-${coin}.log"
+    local log_file="$LOGS_DIR/trading-${coin}.log"
     
     if [ ! -f "$log_file" ]; then
         echo "0%"
@@ -174,7 +176,7 @@ for coin in "${COINS[@]}"; do
         if [ -f "$report" ]; then
             # Extraer P&L del formato: "🟢 BTC: $+3.80" o "🔴 LINK: $-1.45"
             daily_pnl=$(grep -a "^.*${coin}:" "$report" 2>/dev/null | head -1 | \
-                grep -oE '[+-]?\$[+-]?[0-9]+\.?[0-9]*' | head -1 | tr -d '$' | sed 's/^[+-]//')
+                grep -oE '[+-]?[0-9]+\.?[0-9]*' | head -1)
             
             if [ -n "$daily_pnl" ] && [ "$daily_pnl" != "" ]; then
                 coin_pnl=$(awk "BEGIN {printf \"%.2f\", $coin_pnl + $daily_pnl}")
@@ -199,8 +201,8 @@ for coin in "${COINS[@]}"; do
     WIN_RATES[$coin]=$winrate
     
     # Wins/Losses para total
-    wins=$(grep -a "\[${YEAR_MONTH_PREV}-" "$LOGS_DIR/trade-${coin}.log" 2>/dev/null | grep -acE "(TP[123] HIT)" 2>/dev/null | tr -d '\n\r ' || echo "0")
-    losses=$(grep -a "\[${YEAR_MONTH_PREV}-" "$LOGS_DIR/trade-${coin}.log" 2>/dev/null | grep -acE "(SL HIT|Trailing stop HIT)" 2>/dev/null | tr -d '\n\r ' || echo "0")
+    wins=$(grep -a "\[${YEAR_MONTH_PREV}-" "$LOGS_DIR/trading-${coin}.log" 2>/dev/null | grep -acE "(TP[123] HIT)" 2>/dev/null | tr -d '\n\r ' || echo "0")
+    losses=$(grep -a "\[${YEAR_MONTH_PREV}-" "$LOGS_DIR/trading-${coin}.log" 2>/dev/null | grep -acE "(SL HIT|Trailing stop HIT)" 2>/dev/null | tr -d '\n\r ' || echo "0")
     
     # Validar que sean numeros
     if ! [[ "$wins" =~ ^[0-9]+$ ]]; then wins=0; fi

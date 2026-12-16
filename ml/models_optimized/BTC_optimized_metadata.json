@@ -1,6 +1,6 @@
 {
   "coin": "BTC",
-  "trained_at": "2026-11-22T03:00:11.463823",
+  "trained_at": "2026-12-16T14:03:53.686733",
   "config": {
     "max_features": "sqrt",
     "max_depth": 8,
@@ -13,18 +13,25 @@
   "use_feature_selection": true,
   "n_features_original": 227,
   "n_features_selected": 15,
-  "samples": 841,
+  "samples": 15676,
+  "n_raw_samples": 19988,
   "metrics": {
-    "accuracy": 0.7041420118343196,
-    "precision": 0.7078339403303536,
-    "recall": 0.7041420118343196,
-    "f1": 0.7016021323243152,
-    "cv_mean": 0.6816725197541704,
-    "cv_std": 0.06542107118476516,
-    "train_score": 0.8244047619047619,
-    "test_score": 0.7041420118343196,
-    "overfitting_gap": 0.14273224215059144
+    "accuracy": 0.626594387755102,
+    "precision": 0.6418597744879153,
+    "recall": 0.626594387755102,
+    "f1": 0.6291041387245683,
+    "cv_mean": 0.6461722488038277,
+    "cv_std": 0.010846760854129948,
+    "train_score": 0.6998405103668262,
+    "test_score": 0.626594387755102,
+    "overfitting_gap": 0.05366826156299842,
+    "n_raw_samples": 19988,
+    "quality_ok": true,
+    "quality_reasons": []
   },
+  "quality_ok": true,
+  "quality_reasons": [],
+  "saved": true,
   "is_optimized": true,
-  "last_trade_count": 968
+  "last_trade_count": 1158
 }

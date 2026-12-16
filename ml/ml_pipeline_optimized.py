@@ -104,6 +104,15 @@ COIN_CONFIG_OVERRIDES = {
 COINS = ["BTC", "ETH", "BNB", "SOL", "LINK", "XRP", "AVAX", "ZEC"]
 
 # ════════════════════════════════════════════════════════
+# GATE DE CALIDAD: no se guardan modelos que no superan mínimos
+# ════════════════════════════════════════════════════════
+
+MIN_TEST_SCORE = float(os.getenv('ML_MIN_TEST_SCORE', '0.55'))
+MIN_ACCURACY = float(os.getenv('ML_MIN_ACCURACY', '0.55'))
+MIN_RAW_SAMPLES = int(os.getenv('ML_MIN_RAW_SAMPLES', '200'))
+MAX_HISTORY_SAMPLES = int(os.getenv('ML_MAX_HISTORY_SAMPLES', '20000'))
+
+# ════════════════════════════════════════════════════════
 # OPTIMIZED ML PIPELINE
 # ════════════════════════════════════════════════════════
 
@@ -131,57 +140,62 @@ class OptimizedMLPipeline:
         self.metadata_path = MODELS_DIR / f"{self.coin}_optimized_metadata.json"
     
     def load_data(self, days: int = 90, last_n: int | None = None) -> pd.DataFrame:
-        """Cargar datos desde features generados
-        
-        Args:
-          days: si last_n es None y days > 0, usa solo los últimos días por fecha.
-          last_n: si se indica, mezcla esa ventana reciente priorizada y completa lo necesario para llegar a un mínimo viable.
+        """Cargar datos desde features generados.
+
+        Si hay trades nuevos (`last_n`), se usan las últimas `last_n` filas
+        más un backfill suficiente (mínimo 2,000 filas o 50x las recientes),
+        para no volver al error anterior de entrenar con solo ~60 samples.
+        Si no hay columna temporal, se usa el dataset completo en lugar de
+        aplicar una ventana de tiempo inventada.
         """
-        
         features_file = FEATURES_DIR / f"{self.coin}_features.csv"
-        
+
         if not features_file.exists():
             print(f"❌ No hay features para {self.coin}")
             return pd.DataFrame()
-        
+
         df = pd.read_csv(features_file)
-        
-        # Intentar cortar por fecha si existe columna temporal
+
         time_col = None
         for col in ['timestamp', 'open_time', 'close_time', 'time', 'datetime']:
             if col in df.columns:
                 time_col = col
                 break
-        
-        if last_n is not None and last_n > 0:
-            if time_col is not None:
-                try:
-                    time_vals = pd.to_datetime(df[time_col], errors='coerce')
-                    latest_time = time_vals.dropna().max()
-                    window = df.loc[time_vals >= latest_time - pd.Timedelta(minutes=5*1440*days) // days if days else latest_time - pd.to_timedelta(last_n, unit='m')]
-                except Exception:
-                    window = df.tail(last_n)
-                
-                needed = max(60, int(last_n * 1.5))
-                df_recent = window.tail(last_n)
-                df_backfill = df.iloc[:-len(df_recent)].tail(needed - len(df_recent))
-                df = pd.concat([df_backfill, df_recent], ignore_index=True)
-                print(f"✅ Ventana reciente: {len(df_recent)} samples + backfill {len(df_backfill)} = {len(df)} samples")
-            else:
-                df = pd.concat([df.iloc[:-last_n].tail(max(0, 60 - last_n)), df.tail(last_n)], ignore_index=True)
-                print(f"✅ Últimos {last_n} samples usados con backfill mínimo: {len(df)} samples")
-        elif time_col is not None:
+
+        if time_col is not None:
             try:
-                time_vals = pd.to_datetime(df[time_col], errors='coerce')
-                latest_time = time_vals.dropna().max()
-                cutoff = latest_time - pd.Timedelta(minutes=min(days, 60) * 1440)
-                df = df.loc[time_vals >= cutoff].copy()
+                df[time_col] = pd.to_datetime(df[time_col], errors='coerce')
+                df = df.dropna(subset=[time_col]).sort_values(time_col).reset_index(drop=True)
             except Exception:
-                pass
-            print(f"✅ Datos filtrados por ventana: {len(df)} samples")
-        else:
-            print(f"✅ {len(df)} samples cargados")
-        
+                time_col = None
+
+        if time_col is not None and days and days > 0:
+            latest_time = df[time_col].max()
+            cutoff = latest_time - pd.Timedelta(days=days)
+            df = df.loc[df[time_col] >= cutoff].copy()
+            print(f"✅ Datos filtrados por ventana: {len(df)} samples (último {df[time_col].max()})")
+
+        if last_n is not None and last_n > 0:
+            recent = df.tail(last_n)
+            historical = df.iloc[:-last_n] if len(df) > last_n else df.iloc[0:0]
+            # Backfill suficiente: 2,000 filas o 50x las recientes, el menor
+            # disponible. El bug anterior capaba en 60 samples.
+            hist_target = max(2000, last_n * 50)
+            hist_n = min(len(historical), hist_target)
+            df = pd.concat([historical.tail(hist_n), recent], ignore_index=True)
+            print(f"✅ Ventana reciente: {len(recent)} samples + backfill {hist_n} = {len(df)} samples")
+        elif time_col is None:
+            # Sin timestamp: usar el dataset completo (nunca capar a 60).
+            print(f"✅ {len(df)} samples cargados (sin columna temporal)")
+
+        if MAX_HISTORY_SAMPLES and len(df) > MAX_HISTORY_SAMPLES:
+            df = df.tail(MAX_HISTORY_SAMPLES).copy()
+            print(f"⚠️ Dataset truncado a los últimos {MAX_HISTORY_SAMPLES} samples")
+
+        if len(df) < MIN_RAW_SAMPLES:
+            print(f"❌ Dataset insuficiente: {len(df)} samples < {MIN_RAW_SAMPLES}")
+            return pd.DataFrame()
+
         return df
     
     def select_best_features(self, X: np.ndarray, y: np.ndarray, feature_names: List[str], k: int = None) -> List[int]:
@@ -227,8 +241,33 @@ class OptimizedMLPipeline:
             print(f"   Usando todos los features")
             return list(range(n_features))
     
-    def train(self, df: pd.DataFrame, test_size: float = 0.2) -> Dict:
-        """Entrenar modelo con configuración anti-overfitting"""
+    def _quality_gate(self, metrics: Dict, n_raw_samples: int) -> Tuple[bool, List[str]]:
+        """Validar que el modelo merece guardarse.
+
+        Un modelo con pocas muestras o test score por debajo del umbral no
+        debe reemplazar al anterior: el retículo de entrenamiento falla cerrado.
+        """
+        reasons: List[str] = []
+        test_score = float(metrics.get('test_score', 0) or 0)
+        accuracy = float(metrics.get('accuracy', 0) or 0)
+
+        if n_raw_samples < MIN_RAW_SAMPLES:
+            reasons.append(f"muestras crudas={n_raw_samples} < {MIN_RAW_SAMPLES}")
+        if test_score < MIN_TEST_SCORE:
+            reasons.append(f"test_score={test_score:.3f} < {MIN_TEST_SCORE}")
+        if accuracy < MIN_ACCURACY:
+            reasons.append(f"accuracy={accuracy:.3f} < {MIN_ACCURACY}")
+
+        return (len(reasons) == 0), reasons
+
+    def train(self, df: pd.DataFrame, test_size: float = 0.2, force: bool = False) -> Dict:
+        """Entrenar modelo con configuración anti-overfitting
+
+        Si el modelo no supera el gate de calidad y `force=False`, NO escribe
+        modelo/scaler/metadata: se conserva el artefacto anterior y se devuelve
+        metrics con saved=False. Esto evita promover modelos ruidoso como
+        ocurrió con LINK/XRP/AVAX/ZEC (60 samples, test score ~0.17-0.42).
+        """
         
         print(f"\n{'='*60}")
         print(f"🧠 ENTRENAMIENTO OPTIMIZADO - {self.coin}")
@@ -238,19 +277,31 @@ class OptimizedMLPipeline:
             return {'error': 'No hay datos'}
         
         # Preparar datos
-        feature_cols = [col for col in df.columns if col != 'label']
-        X = df[feature_cols].values
+        time_cols = {'timestamp', 'open_time', 'close_time', 'time', 'datetime'}
+        feature_cols = [
+            col for col in df.columns
+            if col != 'label'
+            and col not in time_cols
+            and pd.api.types.is_numeric_dtype(df[col])
+        ]
+        if not feature_cols:
+            return {'error': 'No hay features numéricas'}
+        X = df[feature_cols].to_numpy(dtype=float)
         y = df['label'].values
-        
-        # Limpiar NaN e Inf (CRITICAL: ZEC sparse data with 51 samples + 216 features
-        # can produce inf values from division-by-zero in indicators like RSI/MACD)
-        X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
-        mask = ~np.isnan(X).any(axis=1) & ~np.isinf(X).any(axis=1) & ~np.isnan(y)
+
+        # Limpiar NaN/Inf ANTES de transformar (el bug anterior convertía NaN
+        # a 0 y luego la máscara no descartaba nada, entrenando con las primeras
+        # filas vacías de las rolling windows).
+        mask = (~np.isnan(X).any(axis=1)
+                & ~np.isinf(X).any(axis=1)
+                & ~np.isnan(y))
         X = X[mask]
-        y = y[mask]
+        y = y[mask].astype(int)
+        X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
         feature_cols_clean = feature_cols
-        
-        print(f"\n📊 Datos limpios: {len(X)} samples, {len(feature_cols_clean)} features")
+        n_raw_samples = len(X)
+
+        print(f"\n📊 Datos limpios: {n_raw_samples} samples, {len(feature_cols_clean)} features")
 
         # Balanceo de clases: submuestrear la mayoritaria (WAIT) para que el
         # modelo no converja a predecir solo WAIT (dataset original: 98% WAIT).
@@ -361,15 +412,26 @@ class OptimizedMLPipeline:
         metrics['train_score'] = train_score
         metrics['test_score'] = test_score
         metrics['overfitting_gap'] = overfitting_gap
-        
+        metrics['n_raw_samples'] = n_raw_samples
+
+        quality_ok, quality_reasons = self._quality_gate(metrics, n_raw_samples)
+        metrics['quality_ok'] = quality_ok
+        metrics['quality_reasons'] = quality_reasons
+
+        if not quality_ok and not force:
+            print(f"\n❌ GATE DE CALIDAD: {'; '.join(quality_reasons)}")
+            print("   NO se guarda el modelo; se conserva el artefacto anterior.")
+            metrics['saved'] = False
+            return metrics
+
         # Guardar modelo
         print(f"\n💾 Guardando modelo optimizado...")
         joblib.dump(self.model, self.model_path)
         joblib.dump(self.scaler, MODELS_DIR / f"{self.coin}_scaler_optimized.pkl")
-        
+
         if self.use_feature_selection:
             joblib.dump(self.selected_features, MODELS_DIR / f"{self.coin}_selected_features.pkl")
-        
+
         # Metadata
         metadata = {
             'coin': self.coin,
@@ -379,15 +441,20 @@ class OptimizedMLPipeline:
             'n_features_original': len(feature_cols_clean),
             'n_features_selected': len(self.selected_features) if self.use_feature_selection else len(feature_cols_clean),
             'samples': len(X),
+            'n_raw_samples': n_raw_samples,
             'metrics': metrics,
+            'quality_ok': quality_ok,
+            'quality_reasons': quality_reasons,
+            'saved': True,
             'is_optimized': True
         }
-        
+
         with open(self.metadata_path, 'w') as f:
             json.dump(metadata, f, indent=2)
-        
+
         print(f"   ✅ Modelo guardado en: {self.model_path}")
-        
+        metrics['saved'] = True
+
         return metrics
 
 
@@ -423,7 +490,10 @@ def run_optimized_training(coin: str, days: int = 90):
     print(f"CV Score: {metrics['cv_mean']:.2%} (+/- {metrics['cv_std']:.2%})")
     print(f"Overfitting Gap: {metrics['overfitting_gap']:.2%}")
     
-    if metrics['overfitting_gap'] < 0.05:
+    if not metrics.get('saved', False):
+        print(f"\n❌ GATE DE CALIDAD: no se guardó el modelo")
+        print(f"   Razones: {'; '.join(metrics.get('quality_reasons', [])) or 'desconocidas'}")
+    elif metrics['overfitting_gap'] < 0.05:
         print(f"\n✅ OVERFITTING REDUCIDO EXITOSAMENTE")
     else:
         print(f"\n⚠️  Aún hay overfitting, considerar más regularización")
@@ -459,10 +529,12 @@ def run_all_coins_optimized(days: int = 90):
     print("-"*70)
     
     for coin, metrics in results.items():
-        accuracy = metrics['accuracy']
-        f1 = metrics['f1']
-        gap = metrics['overfitting_gap']
-        status = "✅ OK" if gap < 0.05 else "⚠️ Overfit"
+        accuracy = metrics.get('accuracy', 0)
+        f1 = metrics.get('f1', 0)
+        gap = metrics.get('overfitting_gap', 0)
+        saved = metrics.get('saved', False)
+        quality_ok = metrics.get('quality_ok', False)
+        status = "✅ OK" if (saved and quality_ok and gap < 0.05) else ("⚠️ Calidad/No guardado" if not saved else "⚠️ Overfit")
         
         print(f"{coin:<6} | {accuracy:>9.2%} | {f1:>9.2%} | {gap:>9.2%} | {status}")
     

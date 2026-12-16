@@ -233,14 +233,17 @@ log_cb() {
 # 🛑 REGLAS DE CIRCUIT BREAKER - OPTIMIZADO 2026-06-01
 # ════════════════════════════════════════════════════════
 
-# Regla 1: 4+ losses en 24h → PAUSE 24h
-# ✅ FIX: Use full 24h window (not reset window) for Rule 1, but require at least 1
-# new loss since last pause trigger to prevent infinite re-trigger loop.
-if [ "$losses_24h_full" -ge 4 ] && [ "$losses_24h" -ge 1 ]; then
-    log_cb "cb.triggered" "losses_count_>=4_full_window"
+# Regla 1: 4+ losses NUEVAS desde el reset en la ventana post-reset → PAUSE 24h
+# Antes se usaba la ventana completa de 24h, así que las pérdidas que
+# dispararon la pausa previa volvían a contar y una sola pérdida nueva
+# reactivaba el CB al reanudar. Ahora Rule 1 usa la misma ventana post-reset
+# que Rules 2-4; antes de cualquier reset es idéntica a la ventana completa.
+if [ "$losses_24h" -ge 4 ]; then
+    log_cb "cb.triggered" "losses_count_>=4_reset_window"
     pause_until=$(date -d '+24 hours' '+%Y-%m-%d %H:%M:%S')
-    jq -n --arg pause "$pause_until" --argjson losses "$losses_24h_full" --arg loss "$total_loss_24h_full" --argjson triggered_at "$(date +%s)" \
-        '{"pause_until": $pause, "triggered_by": "losses_count", "losses_24h": $losses, "total_loss": $loss, "triggered_at": $triggered_at, "losses_full": $losses}' \
+    jq -n --arg pause "$pause_until" --argjson losses "$losses_24h" --arg loss "$total_loss_24h" --argjson triggered_at "$(date +%s)" \
+        --argjson losses_full "$losses_24h_full" --argjson loss_full "$total_loss_24h_full" \
+        '{"pause_until": $pause, "triggered_by": "losses_count", "losses_24h": $losses, "total_loss": $loss, "triggered_at": $triggered_at, "losses_24h_full": $losses_full, "total_loss_24h_full": $loss_full, "losses_full": $losses_full}' \
         > "$GLOBAL_PAUSE_FILE"
     
     # 🐕 ACTUALIZAR DASHBOARD STATUS (on-demand)
@@ -253,8 +256,8 @@ status = {
     "triggeredBy": "losses_count",
     "activatedAt": datetime.now().isoformat(),
     "pauseUntil": "$pause_until",
-    "losses24h": $losses_24h_full,
-    "message": "🔴 Circuit Breaker ON - $losses_24h_full losses en 24h",
+    "losses24h": $losses_24h,
+    "message": "🔴 Circuit Breaker ON - $losses_24h nuevas pérdidas desde el reset",
     "allowedOperations": ["SL Management", "TP Management", "Emergency Close"],
     "blockedOperations": ["New Entries", "DCA Operations"],
     "lastChecked": datetime.now().isoformat()
@@ -263,7 +266,7 @@ with open("${HOME}/.openclaw/workspace/crypto-bots/dashboard-circuit-breaker-sta
     json.dump(status, f, indent=2)
 CBEOF
     
-    echo "GLOBAL_PAUSE_24H|$losses_24h_full losses en 24h (threshold: 4)"
+    echo "GLOBAL_PAUSE_24H|$losses_24h nuevas pérdidas desde el reset (threshold: 4)"
     exit 1
 fi
 

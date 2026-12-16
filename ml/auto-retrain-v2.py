@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from datetime import datetime
 import logging
+import pandas as pd
 
 # Agregar path al workspace
 sys.path.append(os.path.join(os.path.expanduser('~'), '.openclaw', 'workspace', 'ml'))
@@ -51,6 +52,31 @@ COINS = ["BTC", "ETH", "BNB", "SOL", "LINK", "XRP", "AVAX", "ZEC"]
 # una ventana reducida: se entrena con days=90 como el resto.
 COIN_MIN_SAMPLES = {
 }
+
+# Frescura máxima de features antes de reentrenar. Si el CSV no tiene
+# timestamp o está viejo, el retrain falla cerrado en vez de entrenar sobre
+# datos de hace semanas (root cause de los modelos de 60 samples).
+MAX_FEATURE_AGE_DAYS = float(os.getenv('ML_MAX_FEATURE_AGE_DAYS', '2'))
+
+
+def _feature_last_timestamp(coin: str):
+    """Último timestamp del CSV de features, o None si falta/es inválido."""
+    path = WORKSPACE / 'ml' / 'features' / f'{coin}_features.csv'
+    if not path.exists():
+        return None
+    try:
+        df = pd.read_csv(
+            path,
+            usecols=lambda c: c in ('timestamp', 'open_time', 'close_time', 'time', 'datetime')
+        )
+        if df.empty:
+            return None
+        col = next((c for c in ('timestamp', 'open_time', 'close_time', 'time', 'datetime') if c in df.columns), None)
+        if col is None:
+            return None
+        return pd.to_datetime(df[col], errors='coerce').dropna().iloc[-1]
+    except Exception:
+        return None
 
 # ════════════════════════════════════════════════════════
 # AUTO RETRAIN
@@ -148,7 +174,19 @@ def run_auto_retrain():
             
             # Re-entrenar
             logger.info(f"\n🚀 {coin}: Iniciando re-entrenamiento...")
-            
+
+            # Gate de frescura: no reentrenar con features viejas o sin timestamp.
+            last_ts = _feature_last_timestamp(coin)
+            if last_ts is None:
+                logger.error(f"{coin}: features sin timestamp o no encontradas; no reentreno")
+                results[coin] = {'status': 'failed', 'reason': 'no_timestamp_or_missing'}
+                continue
+            age_days = (pd.Timestamp.now(tz=last_ts.tzinfo) - last_ts).total_seconds() / 86400
+            if age_days > MAX_FEATURE_AGE_DAYS:
+                logger.error(f"{coin}: features stale ({age_days:.1f} días > {MAX_FEATURE_AGE_DAYS}); ejecuta scripts/refresh-ml-data.py")
+                results[coin] = {'status': 'failed', 'reason': 'stale_features'}
+                continue
+
             from ml_pipeline_optimized import OptimizedMLPipeline  # ✅ VERSIÓN OPTIMIZADA
             
             pipeline = OptimizedMLPipeline(coin, use_feature_selection=True)  # ✅ Pipeline optimizado
@@ -190,6 +228,18 @@ def run_auto_retrain():
                 results[coin] = {'status': 'failed', 'reason': 'train_error'}
                 continue
             
+            if not metrics.get('saved', False):
+                logger.error(f"{coin}: gate de calidad no aprobado; NO se reemplaza el modelo")
+                logger.error(f"   Razones: {'; '.join(metrics.get('quality_reasons', [])) or 'desconocidas'}")
+                results[coin] = {
+                    'status': 'failed',
+                    'reason': 'quality_gate',
+                    'quality_reasons': metrics.get('quality_reasons', []),
+                    'accuracy': metrics.get('accuracy', 0),
+                    'samples': metrics.get('n_raw_samples', 0),
+                }
+                continue
+
             # Guardar conteo de trades usados para umbral de "nuevos trades"
             try:
                 model_info_path = MODELS_DIR / f"{coin}_optimized_metadata.json"
@@ -201,16 +251,21 @@ def run_auto_retrain():
                         json.dump(meta, f, indent=2)
             except Exception:
                 pass
-            
+
             # Éxito
-            logger.info(f"✅ {coin}: Re-entrenamiento completado")
+            logger.info(f"✅ {coin}: Modelo guardado y gate de calidad aprobado")
             logger.info(f"   Accuracy: {metrics.get('accuracy', 0):.2%}")
             logger.info(f"   CV: {metrics.get('cv_mean', 0):.2%} (+/- {metrics.get('cv_std', 0):.2%})")
             logger.info(f"   Overfitting gap: {metrics.get('overfitting_gap', 0):.2%}")
-            
+            logger.info(f"   Samples crudas: {metrics.get('n_raw_samples', 0)}")
+
             results[coin] = {
                 'status': 'success',
+                'saved': True,
+                'quality_ok': True,
                 'accuracy': metrics.get('accuracy', 0),
+                'test_score': metrics.get('test_score', 0),
+                'samples': metrics.get('n_raw_samples', 0),
                 'cv_mean': metrics.get('cv_mean', 0),
                 'cv_std': metrics.get('cv_std', 0),
                 'overfitting_gap': metrics.get('overfitting_gap', 0),
@@ -272,5 +327,5 @@ if __name__ == "__main__":
         logger.warning(f"\n⚠️  {failed} monedas fallaron en re-entrenamiento")
         sys.exit(1)
     else:
-        logger.info("\n✅ Todas las monedas re-entrenadas exitosamente")
+        logger.info(f"\n✅ Sin fallos: {success_count} reentrenados, {skipped_count} saltados, {failed_count} fallidos")
         sys.exit(0)

@@ -740,6 +740,8 @@ update_pnl_after_close() {
   "losses": $new_losses,
   "profitUSDT": $new_profit,
   "lossUSDT": $new_loss,
+  "loss_amount": $(awk -v l="$new_loss" 'BEGIN {printf "%.8f", (l < 0 ? -l : l)}'),
+  "loss": $(awk -v l="$new_loss" 'BEGIN {printf "%.8f", (l < 0 ? -l : l)}'),
   "netProfitUSDT": $new_pnl,
   "winRate": $(awk -v w="$new_wins" -v t="$new_trades" 'BEGIN {if (t > 0) printf "%.2f", (w/t)*100; else print "0"}'),
   "lastUpdated": "$(date -Iseconds)"
@@ -753,16 +755,20 @@ EOF
 init_daily_pnl() {
     local today=$(date +%Y-%m-%d)
     if [ ! -f "$DAILY_PNL_FILE" ]; then
-        echo "{\"date\":\"$today\",\"pnl\":0,\"trades\":0,\"win\":0,\"loss\":0,\"loss_amount\":0}" > "$DAILY_PNL_FILE"
+        echo "{\"date\":\"$today\",\"pnl\":0,\"trades\":0,\"win\":0,\"loss\":0,\"loss_amount\":0,\"lossUSDT\":0}" > "$DAILY_PNL_FILE"
     else
         local file_date=$(jq -r '.date' "$DAILY_PNL_FILE")
-        [ "$file_date" != "$today" ] && echo "{\"date\":\"$today\",\"pnl\":0,\"trades\":0,\"win\":0,\"loss\":0,\"loss_amount\":0}" > "$DAILY_PNL_FILE"
+        [ "$file_date" != "$today" ] && echo "{\"date\":\"$today\",\"pnl\":0,\"trades\":0,\"win\":0,\"loss\":0,\"loss_amount\":0,\"lossUSDT\":0}" > "$DAILY_PNL_FILE"
     fi
 }
 
 check_daily_limit() {
     init_daily_pnl
-    local daily_loss=$(jq -r '.loss // 0' "$DAILY_PNL_FILE")
+    # Canonical: lossUSDT negativo (o loss_amount/loss positivos en archivos antiguos).
+    # El bug leía '.loss', que ya no se actualizaba después del primer cierre,
+    # así que el límite diario nunca se disparaba. Tomamos el máximo absoluto
+    # entre las variantes para no depender de un solo esquema.
+    local daily_loss=$(jq -r '[.lossUSDT // 0, .loss_amount // 0, .loss // 0] | map(if . < 0 then -. else . end) | max' "$DAILY_PNL_FILE")
     local portfolio_value=$(get_portfolio_value)
     [ -z "$portfolio_value" ] || ! echo "$portfolio_value" | grep -qE '^[0-9]+(\.[0-9]+)?$' && portfolio_value=0
 
@@ -837,61 +843,88 @@ Emergency close ejecutado. Trading detenido hasta mañana. 🛡️"
     return 0
 }
 
-place_buy_order_market() {
-    local symbol="$1" quantity="$2"
-    
-    # Generar timestamp inmediatamente antes de usar
+query_order_by_client_id() {
+    local symbol="$1" client_id="$2"
     local timestamp=$(date -u +%s%3N)
-    local query_string="symbol=${symbol}USDT&side=BUY&type=MARKET&quantity=${quantity}&timestamp=${timestamp}&recvWindow=20000"
+    local query_string="symbol=${symbol}USDT&origClientOrderId=${client_id}&timestamp=${timestamp}&recvWindow=20000"
     local signature=$(get_signature "$query_string")
-    
-    # Ejecutar con timeout de 15 segundos y retry
-    # Timeout extendido + retry logic
-    local max_retries=2
-    local attempt=0
-    local result=""
-    local http_code=""
-    
-    while [ $attempt -le $max_retries ]; do
-    local result=$(curl -s -m 15 -w "\n%{http_code}" -X POST "${BINANCE}/api/v3/order?${query_string}&signature=${signature}" -H "X-MBX-APIKEY: ${BINANCE_API_KEY}")
-        http_code=$(echo "$result" | tail -1)
-        
-        # Si HTTP 200 o error de Binance (no de red), salir del loop
-        if [ "$http_code" = "200" ] || [ "$http_code" = "403" ] || [ "$http_code" = "429" ]; then
-            break
-        fi
-        
-        # HTTP 000 o error de red → retry
-        attempt=$((attempt + 1))
-        if [ $attempt -le $max_retries ]; then
-            log "⚠️  Retry $attempt/$max_retries (HTTP $http_code)..." >&2
-            sleep 1
-        fi
-    done
-    
-    local http_code=$(echo "$result" | tail -1)
-    local body=$(echo "$result" | head -n -1)
-    
-    # Log error si hay problema de HTTP
-    if [ "$http_code" != "200" ]; then
-        log "❌ Binance API HTTP error: $http_code (after $attempt retries)"
+    local response http_code body
+    response=$(curl -s -m 10 -w "\n%{http_code}" -X GET "${BINANCE}/api/v3/order?${query_string}&signature=${signature}" -H "X-MBX-APIKEY: ${BINANCE_API_KEY}")
+    http_code=$(echo "$response" | tail -1)
+    body=$(echo "$response" | head -n -1)
+    if [ "$http_code" = "200" ]; then
         echo "$body"
-        return
+        return 0
     fi
-    
-    echo "$body"
+    # -2013 = Order does not exist
+    if echo "$body" | grep -q -- '-2013'; then
+        return 2
+    fi
+    log "⚠️  No se pudo consultar order $client_id (HTTP $http_code): $body" >&2
+    return 1
 }
 
-place_sell_order_market() {
-    local symbol="$1" quantity="$2"
-    # FIX: recortar cantidad para evitar 'too much precision' de Binance
-    quantity=$(awk -v q="$quantity" 'BEGIN {printf "%.8f", q}')
+make_sell_client_id() {
+    local action="$1" slot_id="$2" entry="$3"
+    # Binance acepta alfanuméricos en newClientOrderId; quitamos puntos/guiones.
+    # La ID es determinista por (moneda, acción, slot, entrada): si el bot
+    # reintenta o crisa después del fill, la consulta devuelve el order original.
+    local entry_digits=$(echo "$entry" | tr -cd '0-9')
+    echo "${SYMBOL}${action}S${slot_id}${entry_digits}"
+}
+
+get_or_create_buy_intent() {
+    # Intento de compra por slot: sobrevive a un crash entre el fill y la
+    # escritura del estado. Reutiliza el mismo clientOrderId para que la
+    # siguiente pasiva devuelva el order existente en vez de comprar otra vez.
+    local slot_id="$1" quantity="$2"
+    local intent="$WORKSPACE/crypto-bots/.buy-intent-${SYMBOL}-S${slot_id}.json"
+    if [ -f "$intent" ]; then
+        echo "$(jq -r '.client_id // empty' "$intent") $(jq -r '.quantity // empty' "$intent")"
+    else
+        local client_id="${SYMBOL}OPEN-S${slot_id}$(date -u +%s%3N)"
+        mkdir -p "$(dirname "$intent")"
+        printf '{"client_id":"%s","quantity":"%s","created_at":"%s"}\n' \
+            "$client_id" "$quantity" "$(date -Iseconds)" > "$intent"
+        echo "$client_id $quantity"
+    fi
+}
+
+clear_buy_intent() {
+    rm -f "$WORKSPACE/crypto-bots/.buy-intent-${SYMBOL}-S$1.json"
+}
+
+place_buy_order_market() {
+    local symbol="$1" quantity="$2" client_id="${3:-}"
+
+    # Idempotencia: si ya existe un order con este clientOrderId (retry o crash
+    # tras el fill), devolverlo en vez de enviar otro.
+    if [ -z "$client_id" ]; then
+        client_id="${symbol}BUY$(date -u +%s%3N)"
+    fi
+
+    local existing rc=0
+    existing=$(query_order_by_client_id "$symbol" "$client_id")
+    rc=$?
+    if [ "$rc" = "0" ]; then
+        echo "$existing"
+        return 0
+    fi
+    if [ "$rc" = "1" ]; then
+        # No se puede verificar: fail-closed, no arriesgarse a duplicar.
+        log "❌ No se pudo verificar order previo $client_id; abortando sin enviar" >&2
+        echo '{"error":"order_verification_failed","code":-9999}'
+        return 3
+    fi
+
+    # Generar timestamp inmediatamente antes de usar
     local timestamp=$(date -u +%s%3N)
-    local query_string="symbol=${symbol}USDT&side=SELL&type=MARKET&quantity=${quantity}&timestamp=${timestamp}&recvWindow=20000"
+    local query_string="symbol=${symbol}USDT&side=BUY&type=MARKET&quantity=${quantity}&newClientOrderId=${client_id}&timestamp=${timestamp}&recvWindow=20000"
     local signature=$(get_signature "$query_string")
 
-    # FIX: timeout 15s + retry logic (matching buy function)
-    # 3s timeout was too short - Binance API can be slow, causing intermittent sell failures
+    # Timeout 15s + retry. Ante HTTP 000/5xx (ambiguo) se consulta el order
+    # por clientOrderId antes de reintentar; si no existe, se reenvía con el
+    # mismo ID (idempotente).
     local max_retries=2
     local attempt=0
     local result=""
@@ -906,7 +939,92 @@ place_sell_order_market() {
             break
         fi
 
-        # HTTP 000 o error de red → retry
+        # HTTP 000/5xx → ambiguo: verificar si la orden ya existe
+        if [ "$http_code" = "000" ] || [ "$http_code" = "500" ] || [ "$http_code" = "502" ] || [ "$http_code" = "503" ] || [ "$http_code" = "504" ]; then
+            existing=$(query_order_by_client_id "$symbol" "$client_id")
+            rc=$?
+            if [ "$rc" = "0" ]; then
+                echo "$existing"
+                return 0
+            fi
+            if [ "$rc" = "1" ]; then
+                break
+            fi
+            # rc=2: no existe; reenviar con el mismo clientOrderId
+        fi
+
+        attempt=$((attempt + 1))
+        if [ $attempt -le $max_retries ]; then
+            log "⚠️  Retry $attempt/$max_retries (HTTP $http_code)..." >&2
+            sleep 1
+        fi
+    done
+
+    http_code=$(echo "$result" | tail -1)
+    local body=$(echo "$result" | head -n -1)
+
+    # Log error si hay problema de HTTP
+    if [ "$http_code" != "200" ]; then
+        log "❌ Binance API HTTP error: $http_code (after $attempt retries)" >&2
+        echo "$body"
+        return 0
+    fi
+
+    echo "$body"
+}
+
+place_sell_order_market() {
+    local symbol="$1" quantity="$2" client_id="${3:-}"
+    # FIX: recortar cantidad para evitar 'too much precision' de Binance
+    quantity=$(awk -v q="$quantity" 'BEGIN {printf "%.8f", q}')
+    if [ -z "$client_id" ]; then
+        client_id="${symbol}SELL$(date -u +%s%3N)"
+    fi
+
+    # Idempotencia: reutilizar un order previo con el mismo clientOrderId.
+    local existing rc=0
+    existing=$(query_order_by_client_id "$symbol" "$client_id")
+    rc=$?
+    if [ "$rc" = "0" ]; then
+        echo "$existing"
+        return 0
+    fi
+    if [ "$rc" = "1" ]; then
+        log "❌ No se pudo verificar order previo $client_id; abortando sin enviar" >&2
+        echo '{"error":"order_verification_failed","code":-9999}'
+        return 3
+    fi
+
+    local timestamp=$(date -u +%s%3N)
+    local query_string="symbol=${symbol}USDT&side=SELL&type=MARKET&quantity=${quantity}&newClientOrderId=${client_id}&timestamp=${timestamp}&recvWindow=20000"
+    local signature=$(get_signature "$query_string")
+
+    # FIX: timeout 15s + retry logic (matching buy function)
+    local max_retries=2
+    local attempt=0
+    local result=""
+    local http_code=""
+
+    while [ $attempt -le $max_retries ]; do
+        result=$(curl -s -m 15 -w "\n%{http_code}" -X POST "${BINANCE}/api/v3/order?${query_string}&signature=${signature}" -H "X-MBX-APIKEY: ${BINANCE_API_KEY}")
+        http_code=$(echo "$result" | tail -1)
+
+        if [ "$http_code" = "200" ] || [ "$http_code" = "403" ] || [ "$http_code" = "429" ]; then
+            break
+        fi
+
+        if [ "$http_code" = "000" ] || [ "$http_code" = "500" ] || [ "$http_code" = "502" ] || [ "$http_code" = "503" ] || [ "$http_code" = "504" ]; then
+            existing=$(query_order_by_client_id "$symbol" "$client_id")
+            rc=$?
+            if [ "$rc" = "0" ]; then
+                echo "$existing"
+                return 0
+            fi
+            if [ "$rc" = "1" ]; then
+                break
+            fi
+        fi
+
         attempt=$((attempt + 1))
         if [ $attempt -le $max_retries ]; then
             log "⚠️  Sell retry $attempt/$max_retries (HTTP $http_code)..." >&2
@@ -917,11 +1035,10 @@ place_sell_order_market() {
     http_code=$(echo "$result" | tail -1)
     local body=$(echo "$result" | head -n -1)
 
-    # Log error si hay problema de HTTP
     if [ "$http_code" != "200" ]; then
         log "❌ Sell API HTTP error: $http_code (after $attempt retries)" >&2
         echo "$body"
-        return
+        return 0
     fi
 
     echo "$body"
@@ -1127,9 +1244,16 @@ execute_long() {
 
     log "💰 DEBUG: Balance USDT free: \$${usdt_balance} | Order value: \$${order_value} | Quantity: $quantity @ \$${price} | Slot $slot_id de $MAX_SLOTS"
 
-    # Ejecutar compra y capturar resultado
+    # Ejecutar compra y capturar resultado (idempotente por slot/intento)
+    local buy_intent="$WORKSPACE/crypto-bots/.buy-intent-${SYMBOL}-S${slot_id}.json"
+    local buy_client_id buy_quantity
+    read -r buy_client_id buy_quantity <<< "$(get_or_create_buy_intent "$slot_id" "$quantity")"
+    # Si hay un intent previo (crash previo), reusar su cantidad y clientOrderId.
+    if [ -n "${buy_quantity:-}" ]; then
+        quantity="$buy_quantity"
+    fi
     local buy_result
-    buy_result=$(place_buy_order_market "$SYMBOL" "$quantity")
+    buy_result=$(place_buy_order_market "$SYMBOL" "$quantity" "$buy_client_id")
     local buy_status
     buy_status=$(printf '%s' "$buy_result" | jq -r '.status // empty')
     local order_id
@@ -1198,6 +1322,7 @@ execute_long() {
         update_slot_field "$slot_id" "tp2" "$tp2"
         update_slot_field "$slot_id" "tp3" "$tp3"
         update_slot_field "$slot_id" "timestamp" "$(date -Iseconds)"
+        clear_buy_intent "$slot_id"
         
         # BUG-038 FIX: Notificación de apertura con ML Decision
         log "  📱 DEBUG: Preparando notificación de apertura con ML info..."
@@ -1283,7 +1408,7 @@ check_slot_tp_sl() {
                 log "🎯 Slot $slot_id SCALP HIT: \$${current_price} >= \$${scalp_target}"
                 
                 # Vender 100% para scalping
-                local sell_result=$(place_sell_order_market "$SYMBOL" "$quantity")
+                local sell_result=$(place_sell_order_market "$SYMBOL" "$quantity" "$(make_sell_client_id SCALP "$slot_id" "$entry")")
                 log "  Resultado venta SCALP: $sell_result"
                 local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
                 
@@ -1423,7 +1548,7 @@ Target: ${SCALP_TARGET_PERCENT}%
             log "  Cantidad para vender: $sell_qty (valor: \$${sell_value})"
             local sell_qty_fmt=$(format_quantity "$SYMBOL" "$sell_qty")
             log "  Cantidad formateada: $sell_qty_fmt"
-            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt")
+            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt" "$(make_sell_client_id TP1 "$slot_id" "$entry")")
             log "  Resultado venta: $sell_result"
             local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
             if [ "$sell_status" = "FILLED" ]; then
@@ -1497,13 +1622,24 @@ El slot buscará nueva entrada 🚀"
                 else
                     # Slot existente o reciclaje desactivado -> mantener estrategia
                     local pnl_partial=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_usd" 'BEGIN {printf "%.2f", ((x - e) * q) - f}')
-                    notify "TP1_HIT|$SYMBOL|$slot_id" "✅ TP1 - $SYMBOL
+                    local tp1_remaining_pct=$(awk -v r="$remaining_qty" -v o="$quantity" 'BEGIN {printf "%.0f", (o>0 ? r/o*100 : 0)}')
+                    if (( $(echo "$remaining_qty" | awk '{print ($1 > 0.00000001) ? 1 : 0}') )); then
+                        notify "TP1_HIT|$SYMBOL|$slot_id" "✅ TP1 - $SYMBOL
 Slot: $slot_id / $MAX_SLOTS
 Exit: \$${current_price} | Vendido: $sell_qty_fmt
 TP1: +${TP1_PERCENT}% | SL: -${STOP_LOSS_PERCENT}%
 PnL parcial: \$${pnl_partial}
-Queda para TP3 🎯
-Quedan 65% para TP2/TP3 🎯"
+Quedan ${tp1_remaining_pct}% para TP2/TP3 🎯"
+                    else
+                        update_slot_field "$slot_id" "status" "CLOSED_TP1"
+                        update_slot_field "$slot_id" "closeReason" "TP1_SOLD_ALL"
+                        notify "TP1_HIT|$SYMBOL|$slot_id" "✅ TP1 - $SYMBOL
+Slot: $slot_id / $MAX_SLOTS
+Exit: \$${current_price} | Vendido: $sell_qty_fmt
+TP1: +${TP1_PERCENT}% | SL: -${STOP_LOSS_PERCENT}%
+PnL parcial: \$${pnl_partial}
+Sin cantidad para TP2/TP3 — slot cerrado en TP1"
+                    fi
                 fi
             else
                 local error=$(echo "$sell_result" | jq -r '.msg // "Unknown error"')
@@ -1520,6 +1656,18 @@ El slot sigue activo y reintentará en próximos ciclos."
             log "✅ Slot $slot_id TP2 HIT: \$${current_price} >= \$${tp2}"
             # Calcular 30% del original (BUG-034 FIX: usar quantity del slot, NO balance total)
             local sell_qty=$(awk -v q="$quantity" 'BEGIN {printf "%.8f", q * 0.30}')
+            # Cantidad real disponible después de TP1: el state ya la actualizó; la variable 'quantity' sigue siendo el original
+            local current_qty
+            current_qty=$(jq -r --argjson sid "$slot_id" '.slots[] | select(.slotId==$sid) | .quantity' "$STATE_FILE" 2>/dev/null)
+            if [ -z "$current_qty" ] || [ "$current_qty" = "null" ]; then
+                current_qty="$quantity"
+            fi
+            log "  📦 Quantity original: $quantity | disponible post-TP1: $current_qty"
+            # Nunca vender más de lo que queda
+            if (( $(echo "$sell_qty" | awk -v c="$current_qty" '{print ($1 > c) ? 1 : 0}') )); then
+                log "  ⚠️ 30% ($sell_qty) > disponible ($current_qty) - vendiendo el restante"
+                sell_qty="$current_qty"
+            fi
             local sell_value=$(awk -v q="$sell_qty" -v p="$current_price" 'BEGIN {printf "%.2f", q * p}')
             
             # BUG-FIX: Si 30% es menor a $10, calcular cantidad para vender mínimo $10
@@ -1527,8 +1675,8 @@ El slot sigue activo y reintentará en próximos ciclos."
             if (( $(awk -v v="$sell_value" -v m="$MIN_SELL_VALUE" 'BEGIN {print (v < m) ? 1 : 0}') )); then
                 log "  ⚠️ 30% = \$${sell_value} < \$${MIN_SELL_VALUE} mínimo de Binance"
                 
-                # Calcular restante del slot (65% después de TP1 35%)
-                local remaining_qty=$(awk -v q="$quantity" 'BEGIN {printf "%.8f", q * 0.65}')
+                # Calcular restante real del slot (después de TP1)
+                local remaining_qty=$(awk -v q="$current_qty" 'BEGIN {printf "%.8f", q}')
                 local remaining_value=$(awk -v q="$remaining_qty" -v p="$current_price" 'BEGIN {printf "%.2f", q * p}')
                 
                 # Si el restante alcanza para $10, vender el restante completo
@@ -1553,7 +1701,7 @@ El slot sigue activo y reintentará en próximos ciclos."
             
             log "  TP2: Vendiendo $sell_qty (valor: \$${sell_value})"
             local sell_qty_fmt=$(format_quantity "$SYMBOL" "$sell_qty")
-            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt")
+            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt" "$(make_sell_client_id TP2 "$slot_id" "$entry")")
             log "  Resultado venta TP2: $sell_result"
             local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
             if [ "$sell_status" = "FILLED" ]; then
@@ -1580,11 +1728,20 @@ El slot sigue activo y reintentará en próximos ciclos."
                     fi
                 fi
 
-                # 🐕 FIX: Actualizar quantity restante después de TP2
-                local remaining_qty=$(awk -v orig="$quantity" -v sold="$sell_qty" 'BEGIN {printf "%.8f", orig - sold}')
-                log "  🔄 Quantity: $quantity - $sell_qty = $remaining_qty (restante)"
+                # 🐕 FIX: Actualizar quantity restante después de TP2 (usar la cantidad real post-TP1, no el original)
+                local remaining_qty=$(awk -v cur="$current_qty" -v sold="$sell_qty" 'BEGIN {printf "%.8f", cur - sold}')
+                log "  🔄 Quantity: $current_qty - $sell_qty = $remaining_qty (restante)"
                 update_slot_field "$slot_id" "quantity" "$remaining_qty"
                 
+                # Si TP2 vendió todo el slot, cerrarlo para que no intente TP3 con cantidad fantasma
+                if (( $(echo "$remaining_qty" | awk '{print ($1 > 0.00000001) ? 1 : 0}') )); then
+                    log "  ✅ TP2 parcial; queda $remaining_qty para TP3"
+                else
+                    update_slot_field "$slot_id" "status" "CLOSED_TP2"
+                    update_slot_field "$slot_id" "closeReason" "TP2_SOLD_ALL"
+                    log "  ✅ TP2 vendió todo el slot - CLOSED_TP2, sin cantidad para TP3"
+                fi
+
                 # Marcar TP2 como completado
                 log "  ✅ TP2 marcado como completado"
                 update_slot_field "$slot_id" "tp2Done" "true"
@@ -1613,25 +1770,37 @@ El slot sigue activo y reintentará en próximos ciclos."
                 # Calcular PnL parcial para notificación
                 local pnl_partial=$(awk -v e="$entry" -v x="$current_price" -v q="$sell_qty" -v f="$fee_usd" 'BEGIN {printf "%.2f", ((x - e) * q) - f}')
                 
-                # BUG-036 FIX: Enviar Telegram TP2
+                # Mensaje final: solo indica TP3 si queda cantidad real
+                local tp3_line="Queda para TP3 🎯"
+                if (( $(echo "$remaining_qty" | awk '{print ($1 > 0.00000001) ? 1 : 0}') )); then
+                    tp3_line="Queda para TP3 🎯"
+                else
+                    tp3_line="Sin cantidad para TP3 — slot cerrado en TP2"
+                fi
+
+                # BUG-036 FIX: Enviar Telegram TP2 (porcentajes como %s para que se sustituyan)
                 log "  📱 DEBUG: Preparando notificación TP2..."
-                notify "TP2_HIT|$SYMBOL|$slot_id" "$(printf '✅ TP2 - %s\nSlot: %d / %d\nExit: $%s | Vendido: %s\nTP2: +${TP2_PERCENT}%% | SL: -${STOP_LOSS_PERCENT}%%\nPnL parcial: $%.2f\nQueda para TP3 🎯' "$SYMBOL" "$slot_id" "$MAX_SLOTS" "$current_price" "$sell_qty_fmt" "$pnl_partial")"
+                notify "TP2_HIT|$SYMBOL|$slot_id" "$(printf '✅ TP2 - %s\nSlot: %d / %d\nExit: $%s | Vendido: %s\nTP2: +%s%% | SL: -%s%%\nPnL parcial: $%.2f\n%s' "$SYMBOL" "$slot_id" "$MAX_SLOTS" "$current_price" "$sell_qty_fmt" "$TP2_PERCENT" "$STOP_LOSS_PERCENT" "$pnl_partial" "$tp3_line")"
                 log "  📱 DEBUG: notify TP2 completado"
             else
                 local error=$(echo "$sell_result" | jq -r '.msg // "Unknown error"')
                 log "  ❌ TP2 venta falló: $error"
                 
                 # BUG-036 FIX: Notificar incluso si falla por NOTIONAL
-                if echo "$error" | grep -qi "NOTIONAL|minimum"; then
+                if echo "$error" | grep -qiE "NOTIONAL|minimum"; then
                     log "  📱 Enviando notificación de falla NOTIONAL TP2..."
                     
                     # BUG-047 FIX: Cerrar slot si resto < $5 (evitar loop infinito)
-                    local remaining_qty=$(awk -v q="$quantity" 'BEGIN {printf "%.8f", q * 0.65}')
+                    # Usar la cantidad real del state (post-TP1), no 65% del original
+                    local remaining_qty="${current_qty:-$quantity}"
                     local remaining_value=$(awk -v q="$remaining_qty" -v p="$current_price" 'BEGIN {printf "%.2f", q * p}')
                     
                     if (( $(echo "$remaining_value < 5" | bc -l) )); then
                         # Resto < $5 - CERRAR SLOT PARA EVITAR BUG-047
                         update_slot_field "$slot_id" "status" "CLOSED_TP2"
+                        update_slot_field "$slot_id" "tp2Done" "true"
+                        update_slot_field "$slot_id" "closeReason" "TP2_NOTIONAL_DUST"
+                        update_slot_field "$slot_id" "quantity" "0"
                         log "  ⚠️ Resto < \$5 (${remaining_value}) - Slot marcado como CLOSED_TP2"
                         log "  💡 Resto se queda como 'dust' en Binance (convertible a BNB)"
                         
@@ -1716,7 +1885,7 @@ El slot permanece activo."
             
             log "  TP3: Vendiendo $sell_qty (valor: \$${sell_value}) - CIERRE TOTAL (5% se queda acumulado)"
             local sell_qty_fmt=$(format_quantity "$SYMBOL" "$sell_qty")
-            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt")
+            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt" "$(make_sell_client_id TP3 "$slot_id" "$entry")")
             log "  Resultado venta TP3: $sell_result"
             local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
             if [ "$sell_status" = "FILLED" ]; then
@@ -1814,7 +1983,7 @@ Mantiene 5% acumulado 📈"
                     local forced_close_success=false
                     if [ -n "$balance" ] && [ "$balance" != "0" ] && [ "$balance" != "0.00000000" ]; then
                         local final_sell_qty=$(format_quantity "$SYMBOL" "$balance")
-                        local final_sell_result=$(place_sell_order_market "$SYMBOL" "$final_sell_qty")
+                        local final_sell_result=$(place_sell_order_market "$SYMBOL" "$final_sell_qty" "$(make_sell_client_id FINAL "$slot_id" "$entry")")
                         local final_sell_status=$(echo "$final_sell_result" | jq -r '.status // "ERROR"')
                         
                         if [ "$final_sell_status" = "FILLED" ]; then
@@ -1873,7 +2042,7 @@ Razón: Balance insuficiente en el primer fallo
                     local forced_close_success=false
                     if [ -n "$balance" ] && [ "$balance" != "0" ] && [ "$balance" != "0.00000000" ]; then
                         local final_sell_qty=$(format_quantity "$SYMBOL" "$balance")
-                        local final_sell_result=$(place_sell_order_market "$SYMBOL" "$final_sell_qty")
+                        local final_sell_result=$(place_sell_order_market "$SYMBOL" "$final_sell_qty" "$(make_sell_client_id FINAL "$slot_id" "$entry")")
                         local final_sell_status=$(echo "$final_sell_result" | jq -r '.status // "ERROR"')
                         
                         if [ "$final_sell_status" = "FILLED" ]; then
@@ -1915,7 +2084,7 @@ Razón: 3 fallos consecutivos
                 fi
                 
                 # BUG-036 FIX: Notificar incluso si falla por NOTIONAL
-                if echo "$error" | grep -qi "NOTIONAL|minimum"; then
+                if echo "$error" | grep -qiE "NOTIONAL|minimum"; then
                     log "  📱 Enviando notificación de fallo NOTIONAL TP3 (#$new_tp3_fails)..."
                     notify "TP3_FAIL|$SYMBOL|$slot_id|NOTIONAL" "⚠️ TP3 FALLÓ - $SYMBOL
 
@@ -1935,8 +2104,9 @@ ACUMULADO: 5% se queda HODL 📈
             
             # 🔧 FIX: Format quantity with stepSize before selling to prevent LOT_SIZE filter failure
             local sell_qty_fmt=$(format_quantity "$SYMBOL" "$quantity")
+            local sl_client_id=$(make_sell_client_id SL "$slot_id" "$entry")
             
-            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt")
+            local sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_fmt" "$sl_client_id")
             log "  Resultado venta SL: $sell_result"
             local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
             
@@ -1951,7 +2121,7 @@ ACUMULADO: 5% se queda HODL 📈
                     local sell_qty_retry=$(awk -v q="$quantity" -v s="$stepSize" 'BEGIN {printf "%.8f", int(q/s)*s}')
                     sell_qty_retry=$(format_quantity "$SYMBOL" "$sell_qty_retry")
                     log "  🔄 Retrying SL sell with qty: $quantity -> $sell_qty_retry"
-                    sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_retry")
+                    sell_result=$(place_sell_order_market "$SYMBOL" "$sell_qty_retry" "$sl_client_id")
                     log "  Resultado retry venta SL: $sell_result"
                     sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
                     # Update quantity for PnL calculation
@@ -1961,8 +2131,8 @@ ACUMULADO: 5% se queda HODL 📈
                 if [ "$sell_status" = "ERROR" ] || [ -z "$sell_status" ]; then
                     local remaining_err=$(echo "$sell_result" | jq -r '.msg // empty')
                     if echo "$remaining_err" | grep -qi "NOTIONAL\|minimum\|cumulative\|too much"; then
-                        log "  LO: NOTIONAL - qty ($sell_qty_fmt) es dust (< $5 min de Binance), slot se marcara CLOSED_SL" >&2
-                        log "  LO: Venta no ejecutada - cantidad restante demasiado pequena para NOTIONAL" >&2
+                        log "  ❌ LO: NOTIONAL - qty ($sell_qty_fmt) es dust (< $5 min de Binance), slot se marcara CLOSED_SL" >&2
+                        log "  ❌ LO: Venta no ejecutada - cantidad restante demasiado pequena para NOTIONAL" >&2
                     fi
                 fi
 
@@ -2063,7 +2233,7 @@ Slot disponible 🔄"
                 # LO FIX: SL tocado pero venta fallo (NOTIONAL/LOT_SIZE dust)
                 # El SL se activo, la posicion es dust o fallo la orden - marcar CLOSED_SL
                 local error=$(echo "$sell_result" | jq -r '.msg // "Unknown error"')
-                log "  LO: SL venta fallo: $error — slot CLOSED_SL (dust/insufficient)" >&2
+                log "  ❌ LO: SL venta fallo: $error — slot CLOSED_SL (dust/insufficient)" >&2
                 local exit_price="$current_price"
                 local sell_qty="${sell_qty:-$quantity}"
                 local sell_value=$(awk -v q="$sell_qty" -v p="$exit_price" 'BEGIN {printf "%.8f", q * p}')
@@ -2073,7 +2243,7 @@ Slot disponible 🔄"
                 update_slot_field "$slot_id" "timestamp" "$(date -Iseconds)"
                 log_trade_to_history "$slot_id" "CLOSED_SL" "$entry" "$exit_price" "$sell_qty" "$sell_pnl"
                 update_pnl_after_close "$slot_id" "SL" "$entry" "$exit_price" "$sell_qty" 0 2>/dev/null || true
-                notify "SL_HIT|$SYMBOL|$slot_id" "LO: SL ejecutado - $SYMBOL
+                notify "SL_HIT|$SYMBOL|$slot_id" "❌ LO: SL ejecutado - $SYMBOL
 Slot: $slot_id
 Entry: $entry | Precio: $exit_price
 Qty: $sell_qty (~$sell_value)
@@ -2099,7 +2269,8 @@ execute_trailing_stop() {
     local tp2_done=$(echo "$slot_data" | jq -r '.tp2Done')
     
     # Ejecutar venta
-    local sell_result=$(place_sell_order_market "$SYMBOL" "$quantity")
+    local trail_client_id="$(make_sell_client_id TRAIL "$slot_id" "$entry")-$(date -u +%s%3N)"
+    local sell_result=$(place_sell_order_market "$SYMBOL" "$quantity" "$trail_client_id")
     log "  Resultado venta trailing: $sell_result"
     local sell_status=$(echo "$sell_result" | jq -r '.status // "ERROR"')
 
@@ -2257,8 +2428,8 @@ auto_reset_slots() {
     for slot_id in $(seq 1 $MAX_SLOTS); do
         local slot_status=$(jq -r ".slots[$((slot_id-1))].status" "$STATE_FILE")
         
-        # Solo resetear slots CLOSED_SL o CLOSED_TP (no READY o ACTIVE)
-        if [[ "$slot_status" == "CLOSED_SL" || "$slot_status" == "CLOSED_TP" || "$slot_status" == "CLOSED_TP3" || "$slot_status" == "CLOSED_SCALP" || "$slot_status" == "CLOSED_TRAILING" || "$slot_status" == "CLOSED_TP3_INSUFFICIENT" ]]; then
+        # Resetear todos los cerrados (incluye CLOSED_TP2 / TP2_NOTIONAL_DUST)
+        if [[ "$slot_status" == "CLOSED_SL" || "$slot_status" == "CLOSED_TP" || "$slot_status" == "CLOSED_TP2" || "$slot_status" == "CLOSED_TP3" || "$slot_status" == "CLOSED_SCALP" || "$slot_status" == "CLOSED_TRAILING" || "$slot_status" == "CLOSED_TP3_INSUFFICIENT" ]]; then
             local slot_timestamp=$(jq -r ".slots[$((slot_id-1))].timestamp" "$STATE_FILE" | tr -d '"')
             
             # Convertir timestamp a epoch (manejar formato ISO 8601)
@@ -2293,6 +2464,7 @@ auto_reset_slots() {
                         timestamp: null
                     }" "$STATE_FILE" > /tmp/${SYMBOL}-slot${slot_id}.json
                     mv /tmp/${SYMBOL}-slot${slot_id}.json "$STATE_FILE"
+                    jq '.lastUpdated = (now | todate)' "$STATE_FILE" > /tmp/lastupd_${SYMBOL}_${slot_id}.json && mv /tmp/lastupd_${SYMBOL}_${slot_id}.json "$STATE_FILE"
                     
                     log "  ✅ Slot $slot_id reseteado a READY (cerrado por ${hours_closed}h)"
                     ((reset_count++))
@@ -2330,6 +2502,7 @@ auto_reset_slots() {
             timestamp: null
         }]' "$STATE_FILE" > /tmp/${SYMBOL}-reset.json
         mv /tmp/${SYMBOL}-reset.json "$STATE_FILE"
+        jq '.lastUpdated = (now | todate)' "$STATE_FILE" > /tmp/lastupd_${SYMBOL}_all.json && mv /tmp/lastupd_${SYMBOL}_all.json "$STATE_FILE"
         
         log "  ✅ Todos los slots reseteados a READY"
         return 0
