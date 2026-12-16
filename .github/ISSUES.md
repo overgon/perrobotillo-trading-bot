@@ -1,6 +1,6 @@
 # 📋 Issues Tracker - Perrobotillo Trading Bot
 
-**Última actualización:** 2026-05-21
+**Última actualización:** 2026-12-14
 
 ---
 
@@ -48,21 +48,97 @@ Agregar `.replace('export ', '')` en el parser de `dashboard/app.py`.
 
 ---
 
+### 🔶 #41 - 🌐 ngrok 20k/mes, seguridad de APIs y mantenimiento del dashboard
+**Estado:** 🟡 IN PROGRESS
+**Reportado:** 2026-12-14 14:30 CST
+**Labels:** `enhancement` `security` `dashboard` `priority:high`
+**Archivo:** `.github/ISSUES/issue-41-ngrok-traffic-security-dashboard.md`
+**GitHub:** #101 — https://github.com/overgon/perrobotillo-trading-bot/issues/101
+
+**Descripción:**
+El plan free de ngrok limita a 20.000 requests HTTP/S al mes. Dos watchdogs
+sondeaban la URL pública (cada 1 min y cada 30 min): 1.920 req/día ≈
+57.600/mes, agotando el límite en ~10,4 días. La cuenta ya está bloqueada con
+`ERR_NGROK_727` (2026-12-14) hasta la renovación.
+
+También se encontraron APIs/datos sin auth (`/api/status`, `/api/portfolio`,
+`/api/prices`, `/api/trades`, `/api/on-chain-gate`, catch-all
+`/crypto-bots/<path>`, `POST /api/notify-tp`) y un servicio systemd en
+crash-loop por usar un Python sin Flask.
+
+**Solución:**
+- Watchdogs con chequeo local (127.0.0.1:4040) y probe público 1/día rate-limited;
+  sin reinicios por límite.
+- Frontend: TP 5s→60s, ML 90s→600s, datos/precios 5min→10min, pausa de polls con pestaña oculta.
+- `tp-notifications.json` devuelve 200 [] en vez de 404.
+- `@requires_auth` en 8 rutas de datos; watchdog acepta 200/401; daily-report
+  usa auth desde archivo 600 fuera del repo.
+
+**Resultado:**
+- Automatización: 0 req públicos (antes ~1.920/día).
+- Endpoints de datos: 401 sin auth, 200 con auth (verificado).
+- daily-report obtiene portfolio con auth (2.564,24 USDT).
+- Límites plan free revisados (2026-12-14): solo HTTP/S 20k/mes alcanzado;
+  transferencia 123MB/1GB, concurrencia 0/100, rate 0/4k/min. Ajuste extra:
+  TP 60s / ML 600s / datos 10min.
+
+**Pendientes:**
+- Acceso remoto: decidido NO Cloudflare/Tailscale; verificación hasta restauración (ticket abierto).
+- Fix unit systemd (ExecStart al venv); systemctl time out en esta sesión.
+- Confirmar TP Monitor externo en POST /api/notify-tp.
+- Kiosco 24/7: SSE/WebSocket o intervalos mayores.
+- Recargar pestaña para aplicar el nuevo JS (60s/10min).
+- Log duplicado / rotación; decidir si /atom es público.
+
+---
+
+### ✅ #102 - 🐛 Auditoría crítica 2026-12-16: ML fail-closed, frescura, idempotencia y CB Rule 1
+**Estado:** ✅ FIXED
+**Reportado:** 2026-12-16 (auditoría)
+**Fixeado:** 2026-12-16
+**Labels:** `bug` `fixed` `high-priority` `audit` `verified`
+**Archivo:** `.github/ISSUES/issue-102-audit-critical-2026-12-16.md`
+**GitHub:** #102 — https://github.com/overgon/perrobotillo-trading-bot/issues/102
+**Commit:** f2de0ad — rama `fix/audit-critical-2026-12-16`
+
+**Descripción:**
+Auditoría completa del sistema (Binance Spot, Raspberry Pi 5, cron, dashboard) el 2026-12-16. Se arreglaron los issues críticos: ML validator sin gate de calidad/frescura y con fallback que aceptaba datos obsoletos; ML pipeline que guardaba modelos de baja calidad y fallaba con `TypeError`; órdenes no idempotentes ante retry/crash; CB Rule 1 que contaba pérdidas viejas después de un reset; y límite diario que leía solo el esquema antiguo `.loss`.
+
+**Solución:**
+- ML validator: gate `test_score>=0.55`/`samples>=200`, frescura 60 min, predict de una fila sin relleno, `ML_ALLOW_FALLBACK=0` por defecto.
+- ML pipeline: correcciones `load_data`/`y` y rechazo de modelos de baja calidad antes de guardar.
+- Órdenes: `clientOrderId` determinista + consulta previa por `origClientOrderId`; intent de compra por slot para sobrevivir al crash entre fill y estado.
+- CB Rule 1: conteo en la ventana post-reset (`losses_24h`).
+- Límite diario: lee `lossUSDT`/`loss_amount`/`loss` y toma el máximo absoluto.
+- `scripts/refresh-ml-data.py`: features 5m con `timestamp`/`label` y escritura atómica.
+
+**Resultado / Tests:**
+- `test_cb_rule1.sh`: PASS (11 viejas + 1 nueva OK; 4 nuevas pausa 24h).
+- `test_daily_limit.sh`: PASS (4 esquemas; emergency close/alerta).
+- `test_order_idempotency.sh`: PASS (sell+buy, 1 POST, fill recuperado con mock 502).
+- `test_buy_intent.sh`: PASS (ID/cantidad estables por slot).
+- Retrain: BTC 0.6266, ETH 0.7065, BNB 0.7107, SOL 0.6866, XRP 0.6392 guardados; LINK/AVAX/ZEC rechazados por calidad.
+- Refresh con red: BTC 65,672 filas / 227 columnas.
+
+**Pendientes (medios):** umbral CB monetario vs "patas" de 3 slots; LINK/AVAX/ZEC sin datos suficientes; logrotate del dashboard/notify (logs 90M/46M) y `logs/logrotate.conf` ausente; warnings de `trading-signal`/token audit no bloqueantes.
+
+---
+
 ## 📊 Estadísticas
 
 | Estado | Count |
 |--------|-------|
-| **Abiertos** | 0 |
-| **En Progreso** | 0 |
-| **Cerrados** | 2 |
-| **Total** | 2 |
+| **Abiertos** | 3 |
+| **En Progreso** | 1 |
+| **Cerrados** | 3 |
+| **Total** | 7 |
 
 ### Por Categoría
 | Categoría | Count |
 |-----------|-------|
-| **Bugs** | 2 |
+| **Bugs** | 4 |
 | **Features** | 0 |
-| **Mejoras** | 0 |
+| **Mejoras** | 3 |
 | **Documentación** | 0 |
 
 ---
@@ -109,6 +185,10 @@ Reportado → Triaged → In Progress → Review → Fixed → Closed
 ---
 
 ## 📅 Historial de Issues
+
+### Diciembre 2026
+- **#41** - ngrok 20k/mes, seguridad de APIs y mantenimiento del dashboard 🔶 EN PROGRESO
+- **#102** - Auditoría crítica 2026-12-16: ML fail-closed, frescura, idempotencia y CB Rule 1 ✅ FIXED
 
 ### Mayo 2026
 - **#40** - ML Risk Detector usa racha GLOBAL ✅ FIXED
