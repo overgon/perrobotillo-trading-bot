@@ -122,6 +122,8 @@ Auditoría completa del sistema (Binance Spot, Raspberry Pi 5, cron, dashboard) 
 
 **Estado de medios (2026-12-16):** CB/token audit/logrotate fixed y testeados; LINK/AVAX/ZEC excluidas (retrain 0.284/0.371/0.388 < 0.55); BNB fresco 0.5926 (old pkl no versionado); quedan skill trading-signal/cosmético relabel. Commit `9c5be73`.
 
+**Estado de menores (2026-12-16):** relabel/PYTHONPATH init files; trading-signal fail-soft/neutral con test; grid-status/backups/logs ignorados/untracked. Commit `7383c68`.
+
 ---
 
 ## 📊 Estadísticas

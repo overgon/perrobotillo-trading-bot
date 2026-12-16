@@ -48,6 +48,15 @@ Auditoría completa del sistema Perrobotillo (Binance Spot, Raspberry Pi 5, cron
 - **Queda / no bloqueantes**: skill `trading-signal` ausente (warning del refresh); relabel/PYTHONPATH cosmético (runtime OK); CB global sigue pausado hasta 2026-12-17 10:20:01 (el nuevo filtro no lo desactiva).
 - Commit de medios: `9c5be73`; este commit actualiza el tracker.
 
+### Menores (2026-12-16)
+
+- **relabel/PYTHONPATH**: añadidos `ml/__init__.py`/`research/__init__.py`; `python -m research.relabel_features --help`/imports OK; cosmético resuelto.
+- **trading-signal**: skill externo no instalado; `ml/smart_money_signal.py` detecta el CLI faltante y devuelve neutrales con warning "skill no instalado"; test `ml/tests/test_smart_money_fallback.py` PASS. Para activar las features hay que instalar el skill de Binance Skill Hub; el refresh no falla y quedan neutrales.
+- **grid-status/backups/logs**: `.gitignore` para `*.bak-*`/`jesse.log.*`/grid-status; `dashboard/grid-status.json` untracked (archivo local intacto; cron/start regenera). Generated/no versionar.
+- **Tests**: smart money fallback PASS; relabel/refresh help/imports OK; py_compile/bash -n OK.
+- **Queda**: skill externo para smart money (neutral hasta instalarlo); `dashboard/NGROK-TRAFFIC.md` (doc #41) fuera de #102.
+- Commit de menores: `7383c68`; este commit actualiza el tracker.
+
 ## Nota
 
 Los cambios están en la rama `fix/audit-critical-2026-12-16` y el commit `f2de0ad`. Pendiente de PR/merge a `main` según el flujo del repo.
