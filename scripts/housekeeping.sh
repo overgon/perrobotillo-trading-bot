@@ -142,7 +142,7 @@ log "✅ JSONL logs antiguos eliminados"
 log ""
 if command -v logrotate &> /dev/null; then
     log "🔄 Ejecutando logrotate..."
-    logrotate -f "$LOGS_DIR/logrotate.conf" 2>&1 | tee -a "$LOG_FILE"
+    logrotate -f -s "$LOGS_DIR/logrotate.state" "$LOGS_DIR/logrotate.conf" 2>&1 | tee -a "$LOG_FILE"
     log "✅ Logrotate completado"
 else
     log "⚠️  logrotate no instalado - saltando rotación"

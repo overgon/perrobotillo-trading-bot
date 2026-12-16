@@ -111,15 +111,30 @@ def fetch_token_audit(contract_address: str, chain_id: str = CHAIN_ID) -> dict:
 
 
 def cache_audit(contract_address: str, audit_data: dict) -> None:
-    """Guarda resultado de audit en cache."""
+    """Guarda resultado de audit en cache.
+
+    Si el cache existe pero está corrupto (JSON inválido o raíz no-object),
+    se respalda como .corrupt.<timestamp> y se reinicia con una entrada nueva.
+    La escritura es atómica (temp + os.replace) para no dejar a medias el cache.
+    """
     cache_key = hashlib.md5(contract_address.lower().encode()).hexdigest()
 
     try:
-        # Load existing cache
         cache = {}
         if os.path.exists(CACHE_FILE):
-            with open(CACHE_FILE, "r") as f:
-                cache = json.load(f)
+            try:
+                with open(CACHE_FILE, "r") as f:
+                    cache = json.load(f)
+                if not isinstance(cache, dict):
+                    raise ValueError("cache root is not a JSON object")
+            except Exception as e:
+                backup = f"{CACHE_FILE}.corrupt.{int(time.time())}"
+                try:
+                    os.replace(CACHE_FILE, backup)
+                    print(f"⚠️ Cache de token audit corrupto ({e}); respaldado en {backup} y reiniciado")
+                except OSError as e2:
+                    print(f"⚠️ Cache corrupto y no se pudo respaldar ({e2}); reiniciando en memoria")
+                cache = {}
 
         cache[cache_key] = {
             "timestamp": time.time(),
@@ -127,8 +142,10 @@ def cache_audit(contract_address: str, audit_data: dict) -> None:
             "data": audit_data,
         }
 
-        with open(CACHE_FILE, "w") as f:
+        tmp = f"{CACHE_FILE}.tmp.{os.getpid()}"
+        with open(tmp, "w") as f:
             json.dump(cache, f, indent=2)
+        os.replace(tmp, CACHE_FILE)
     except Exception as e:
         print(f"⚠️ Cache write error: {e}")
 

@@ -9,6 +9,7 @@
 import sys
 import os
 import json
+import shutil
 from pathlib import Path
 from datetime import datetime
 import logging
@@ -47,6 +48,18 @@ MODEL_TYPE = "random_forest"  # random_forest, gradient_boosting, logistic_regre
 USE_SMOTE = False  # SMOTE causó severe overfitting en LINK (7.18% -> 29.75%). Usar class_weight='balanced' en su lugar.
 
 COINS = ["BTC", "ETH", "BNB", "SOL", "LINK", "XRP", "AVAX", "ZEC"]
+
+# Filtro opcional para reentrenamientos parciales (p. ej. RETRAIN_COINS=LINK,AVAX,ZEC).
+# El guard anti-regresión siempre está activo.
+_RETRAIN_COINS_RAW = os.getenv('RETRAIN_COINS', '').strip()
+COINS_TO_RUN = ([c.strip().upper() for c in _RETRAIN_COINS_RAW.split(',') if c.strip()]
+                if _RETRAIN_COINS_RAW else COINS)
+
+# Coines excluidas del auto-retrain por baja calidad/retrain rechazado.
+# Se pueden sobrescribir con ML_EXCLUDE_COINS= (vacío = sin exclusiones).
+_ML_EXCLUDE_RAW = os.getenv('ML_EXCLUDE_COINS', 'LINK,AVAX,ZEC').strip()
+EXCLUDE_COINS = ({c.strip().upper() for c in _ML_EXCLUDE_RAW.split(',') if c.strip()}
+                 if _ML_EXCLUDE_RAW else set())
 
 # ZEC ahora tiene features de backtest (~27k muestras), así que ya no requiere
 # una ventana reducida: se entrena con days=90 como el resto.
@@ -150,6 +163,32 @@ def check_if_retrain_needed(coin: str) -> bool:
     return False
 
 
+def _model_artifact_paths(coin: str):
+    return [
+        MODELS_DIR / f"{coin}_optimized_metadata.json",
+        MODELS_DIR / f"{coin}_optimized_model.pkl",
+        MODELS_DIR / f"{coin}_scaler_optimized.pkl",
+        MODELS_DIR / f"{coin}_selected_features.pkl",
+    ]
+
+
+def _backup_model_artifacts(coin: str):
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    backups = []
+    for path in _model_artifact_paths(coin):
+        if path.exists():
+            bak = path.with_name(f"{path.name}.bak.{stamp}")
+            shutil.copy2(path, bak)
+            backups.append((path, bak))
+    return backups
+
+
+def _restore_model_artifacts(backups):
+    for path, bak in backups:
+        if bak.exists():
+            shutil.copy2(bak, path)
+
+
 def run_auto_retrain():
     """Ejecutar re-entrenamiento automático"""
     
@@ -158,12 +197,18 @@ def run_auto_retrain():
     logger.info(f"Días históricos: {DAYS_HISTORICAL}")
     logger.info(f"Modelo: {MODEL_TYPE}")
     logger.info(f"SMOTE: {USE_SMOTE}")
+    logger.info(f"Monedas: {', '.join(COINS_TO_RUN)}")
     logger.info("="*60)
     
     results = {}
     
-    for coin in COINS:
+    for coin in COINS_TO_RUN:
         try:
+            if coin in EXCLUDE_COINS:
+                logger.info(f"{coin}: excluido por baja calidad/retrain rechazado; no se reentrena")
+                results[coin] = {'status': 'skipped', 'reason': 'excluded_low_quality'}
+                continue
+
             # Verificar si necesita re-entrenar
             needs_retrain = check_if_retrain_needed(coin)
             
@@ -214,7 +259,16 @@ def run_auto_retrain():
                     kwargs['last_n'] = COIN_MIN_SAMPLES[coin]
                     kwargs.pop('days', None)
             df = pipeline.load_data(**kwargs)
-            
+
+            # Backup del artefacto actual para el guard anti-regresión
+            old_meta = None
+            try:
+                with open(MODELS_DIR / f"{coin}_optimized_metadata.json") as f:
+                    old_meta = json.load(f)
+            except Exception:
+                old_meta = None
+            backups = _backup_model_artifacts(coin)
+
             if df is None or len(df) == 0:
                 logger.error(f"{coin}: No hay datos para entrenar")
                 results[coin] = {'status': 'failed', 'reason': 'no_data'}
@@ -237,6 +291,26 @@ def run_auto_retrain():
                     'quality_reasons': metrics.get('quality_reasons', []),
                     'accuracy': metrics.get('accuracy', 0),
                     'samples': metrics.get('n_raw_samples', 0),
+                }
+                continue
+
+            # Guard anti-regresión: no reemplazar un modelo bueno por uno peor.
+            new_acc = metrics.get('accuracy', metrics.get('test_score', 0))
+            old_acc = 0.0
+            old_ok = False
+            if old_meta:
+                pm = old_meta.get('primary_metric', 'accuracy')
+                old_metrics = old_meta.get('metrics', {})
+                old_acc = old_metrics.get(pm, old_metrics.get('accuracy', old_metrics.get('test_score', 0)))
+                old_ok = bool(old_meta.get('quality_ok')) and int(old_meta.get('samples', 0)) >= 200
+            if old_ok and new_acc < old_acc - 0.02:
+                _restore_model_artifacts(backups)
+                logger.error(f"{coin}: regresión {new_acc:.2%} < {old_acc:.2%}; se restauró el modelo anterior")
+                results[coin] = {
+                    'status': 'failed',
+                    'reason': 'regression',
+                    'old_accuracy': old_acc,
+                    'new_accuracy': new_acc,
                 }
                 continue
 
@@ -320,11 +394,14 @@ if __name__ == "__main__":
     
     results = run_auto_retrain()
     
-    # Exit code según resultados
-    failed = sum(1 for r in results.values() if r['status'] == 'failed')
-    
-    if failed > 0:
-        logger.warning(f"\n⚠️  {failed} monedas fallaron en re-entrenamiento")
+    # Exit code y resumen según resultados (los contadores son locales a
+    # run_auto_retrain; se recalcan aquí para el caso de todo skip/sin fallos).
+    success_count = sum(1 for r in results.values() if r['status'] == 'success')
+    skipped_count = sum(1 for r in results.values() if r['status'] == 'skipped')
+    failed_count = sum(1 for r in results.values() if r['status'] == 'failed')
+
+    if failed_count > 0:
+        logger.warning(f"\n⚠️  {failed_count} monedas fallaron en re-entrenamiento")
         sys.exit(1)
     else:
         logger.info(f"\n✅ Sin fallos: {success_count} reentrenados, {skipped_count} saltados, {failed_count} fallidos")

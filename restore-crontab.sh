@@ -164,7 +164,7 @@ PYTHON=/usr/bin/python3
 # ════════════════════════════════════════════════════════
 # LOG ROTATION - Semanal (domingos, 2 AM)
 # ════════════════════════════════════════════════════════
-0 2 * * 0 logrotate -f /home/overgon/.openclaw/logs/logrotate.conf
+0 2 * * 0 logrotate -f -s /home/overgon/.openclaw/logs/logrotate.state /home/overgon/.openclaw/logs/logrotate.conf
 
 # ════════════════════════════════════════════════════════
 # DYNAMIC POSITION SIZING - Diario 8 AM
