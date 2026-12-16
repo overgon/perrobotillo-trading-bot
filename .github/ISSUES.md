@@ -120,7 +120,7 @@ Auditoría completa del sistema (Binance Spot, Raspberry Pi 5, cron, dashboard) 
 - Retrain: BTC 0.6266, ETH 0.7065, BNB 0.7107, SOL 0.6866, XRP 0.6392 guardados; LINK/AVAX/ZEC rechazados por calidad.
 - Refresh con red: BTC 65,672 filas / 227 columnas.
 
-**Pendientes (medios):** umbral CB monetario vs "patas" de 3 slots; LINK/AVAX/ZEC sin datos suficientes; logrotate del dashboard/notify (logs 90M/46M) y `logs/logrotate.conf` ausente; warnings de `trading-signal`/token audit no bloqueantes.
+**Estado de medios (2026-12-16):** CB/token audit/logrotate fixed y testeados; LINK/AVAX/ZEC excluidas (retrain 0.284/0.371/0.388 < 0.55); BNB fresco 0.5926 (old pkl no versionado); quedan skill trading-signal/cosmético relabel. Commit `9c5be73`.
 
 ---
 

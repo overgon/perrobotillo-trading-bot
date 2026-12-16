@@ -38,14 +38,15 @@ Auditoría completa del sistema Perrobotillo (Binance Spot, Raspberry Pi 5, cron
 - Wrapper con CB activo: bloquea por pausa; con CB movido: BTC `Aprobado:✅ SÍ`, 71.1%, LONG, 1.85%, accuracy 72.14%.
 - Refresh con red: BTC 65,672 filas / 227 columnas, con `timestamp`/`label`.
 
-## Pendientes (medios, no bloqueantes)
+## Estado de medios (2026-12-16)
 
-- CB: umbral de 6 pérdidas/24h dispara pausas por "patas" de 3 slots en 15 s; candidato a umbral monetario (−25 USDT) o ventana más larga.
-- LINK/AVAX/ZEC: modelos rechazados por calidad (60 muestras); requieren más datos/retrain o exclusión del gate.
-- `logs/dashboard-stderr.log` 90M (root) y `logs/notify.log` 46M; falta `logs/logrotate.conf` (cron lo referencia).
-- `research/relabel_features.py` / refresh: `PYTHONPATH`/`__init__` cosmético; runtime OK.
-- Warnings del refresh: skill `trading-signal` inexistente y cache de token audit corrupta (`Extra data: line 618 column 2`); no bloquean.
-- `dashboard/grid-status.json` y backups/logs quedaron fuera del commit (generados/no versionar).
+- **CB Rule 1/3 con filtro monetario**: Rule 1 pausa 24h con 6+ losses o 4-5 losses con >= $25/24h; Rule 3 pausa 4h con 2+ losses/1h y >= $25/1h. 4 losses pequeñas (< $25) ya no pausan. `test_cb_rule1.sh` extendido a 5 casos (small OK, large 24h, hard 6 24h, hourly 4h, old+1 OK) → PASS.
+- **Token audit cache**: `cache_audit` respalda el cache corrupto a `.corrupt.<ts>` y escribe atómicamente (temp + os.replace). `ml/tests/test_token_audit_cache.py` PASS. El cache real corrupto se respaldó en /tmp y se reinició vacío.
+- **Logrotate**: config desplegada con state local (`-s .../logrotate.state`); cron/housekeeping/restore actualizados. Rotación forzada: dashboard-stderr 91M -> 255B + .gz 746K; notify 46M -> 0B + .gz 2.19M.
+- **Auto-retrain**: guard anti-regresión (backup/restaurar), filtro `RETRAIN_COINS`, exclusión por defecto LINK/AVAX,ZEC. Retrain con datos frescos (2,008 samples): LINK 0.284, AVAX 0.371, ZEC 0.388 < 0.55; gate rechazó y se conservaron los artefactos viejos de 60 muestras. Corregido el resumen final en el caso todo-skip (NameError). Dry-run: 0 reentrenados, 1 saltado, 0 fallidos, exit 0.
+- **BNB**: el rerun dejó el modelo fresco 0.5926/15,795; el pkl 0.7107/1814 anterior no estaba versionado (los .pkl no están en git), no recoverable. El guard compara contra el modelo actual para futuros reruns. BTC/ETH metadata actualizados.
+- **Queda / no bloqueantes**: skill `trading-signal` ausente (warning del refresh); relabel/PYTHONPATH cosmético (runtime OK); CB global sigue pausado hasta 2026-12-17 10:20:01 (el nuevo filtro no lo desactiva).
+- Commit de medios: `9c5be73`; este commit actualiza el tracker.
 
 ## Nota
 
