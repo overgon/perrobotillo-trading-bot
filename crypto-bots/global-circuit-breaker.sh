@@ -142,6 +142,7 @@ losses_24h = 0          # Reset window (Rules 2-4)
 total_loss_24h = 0      # Reset window
 trades_24h = 0          # Reset window
 losses_1h = 0           # 1h window (always raw, no reset)
+total_loss_1h = 0       # 1h window (sum of losses, negative)
 
 losses_24h_full = 0     # Full 24h window (Rule 1)
 total_loss_24h_full = 0 # Full 24h window
@@ -175,10 +176,11 @@ for t in data.get('trades', []):
                 total_loss_24h += t['pnlUSDT']
                 if ts >= one_hour_ago:
                     losses_1h += 1
+                    total_loss_1h += t['pnlUSDT']
     except Exception as e:
         print(f"# Error parsing {t.get('timestamp', 'unknown')}: {e}", file=sys.stderr)
 
-print(f"{losses_24h}|{total_loss_24h}|{trades_24h}|{losses_1h}|{losses_24h_full}|{total_loss_24h_full}|{trades_24h_full}")
+print(f"{losses_24h}|{total_loss_24h}|{trades_24h}|{losses_1h}|{total_loss_1h}|{losses_24h_full}|{total_loss_24h_full}|{trades_24h_full}")
 PYEOF
 )
 
@@ -186,9 +188,11 @@ losses_24h=$(echo "$losses_data" | cut -d'|' -f1)
 total_loss_24h=$(echo "$losses_data" | cut -d'|' -f2)
 trades_24h=$(echo "$losses_data" | cut -d'|' -f3)
 losses_1h=$(echo "$losses_data" | cut -d'|' -f4)
-losses_24h_full=$(echo "$losses_data" | cut -d'|' -f5)
-total_loss_24h_full=$(echo "$losses_data" | cut -d'|' -f6)
-trades_24h_full=$(echo "$losses_data" | cut -d'|' -f7)
+total_loss_1h=$(echo "$losses_data" | cut -d'|' -f5)
+losses_24h_full=$(echo "$losses_data" | cut -d'|' -f6)
+total_loss_24h_full=$(echo "$losses_data" | cut -d'|' -f7)
+trades_24h_full=$(echo "$losses_data" | cut -d'|' -f8)
+total_loss_1h=${total_loss_1h:-0}
 
 # Fallback if full-window fields are missing (backward compat with old output)
 losses_24h_full=${losses_24h_full:-$losses_24h}
@@ -233,14 +237,29 @@ log_cb() {
 # 🛑 REGLAS DE CIRCUIT BREAKER - OPTIMIZADO 2026-06-01
 # ════════════════════════════════════════════════════════
 
-# Regla 1: 4+ losses en 24h → PAUSE 24h
-# ✅ FIX: Use full 24h window (not reset window) for Rule 1, but require at least 1
-# new loss since last pause trigger to prevent infinite re-trigger loop.
-if [ "$losses_24h_full" -ge 4 ] && [ "$losses_24h" -ge 1 ]; then
-    log_cb "cb.triggered" "losses_count_>=4_full_window"
+# Regla 1: PAUSE 24h si 6+ losses nuevas desde el reset, o 4-5 losses con
+# pérdida acumulada >= $25 en la ventana post-reset. El umbral monetario
+# evita pausas por "patadas" de 3 slots con pérdidas pequeñas (< $25); el
+# límite duro de 6 losses sigue activo.
+CB_COUNT_THRESHOLD=4
+CB_HARD_COUNT_THRESHOLD=6
+CB_MONETARY_THRESHOLD_USDT=25
+
+CB_TRIGGER_REASON=""
+if [ "$losses_24h" -ge "$CB_HARD_COUNT_THRESHOLD" ]; then
+    CB_TRIGGER_REASON="6+ losses"
+elif [ "$losses_24h" -ge "$CB_COUNT_THRESHOLD" ] && \
+     awk -v loss="$total_loss_24h" -v threshold="$CB_MONETARY_THRESHOLD_USDT" 'BEGIN { exit !(loss <= -threshold) }'; then
+    CB_TRIGGER_REASON="4+ losses y -${CB_MONETARY_THRESHOLD_USDT}+"
+fi
+
+if [ -n "$CB_TRIGGER_REASON" ]; then
+    log_cb "cb.triggered" "losses_count:${CB_TRIGGER_REASON}_reset_window"
     pause_until=$(date -d '+24 hours' '+%Y-%m-%d %H:%M:%S')
-    jq -n --arg pause "$pause_until" --argjson losses "$losses_24h_full" --arg loss "$total_loss_24h_full" --argjson triggered_at "$(date +%s)" \
-        '{"pause_until": $pause, "triggered_by": "losses_count", "losses_24h": $losses, "total_loss": $loss, "triggered_at": $triggered_at, "losses_full": $losses}' \
+    jq -n --arg pause "$pause_until" --argjson losses "$losses_24h" --arg loss "$total_loss_24h" --argjson triggered_at "$(date +%s)" \
+        --argjson losses_full "$losses_24h_full" --argjson loss_full "$total_loss_24h_full" \
+        --arg reason "$CB_TRIGGER_REASON" \
+        '{"pause_until": $pause, "triggered_by": "losses_count", "trigger_reason": $reason, "losses_24h": $losses, "total_loss": $loss, "triggered_at": $triggered_at, "losses_24h_full": $losses_full, "total_loss_24h_full": $loss_full, "losses_full": $losses_full}' \
         > "$GLOBAL_PAUSE_FILE"
     
     # 🐕 ACTUALIZAR DASHBOARD STATUS (on-demand)
@@ -253,8 +272,8 @@ status = {
     "triggeredBy": "losses_count",
     "activatedAt": datetime.now().isoformat(),
     "pauseUntil": "$pause_until",
-    "losses24h": $losses_24h_full,
-    "message": "🔴 Circuit Breaker ON - $losses_24h_full losses en 24h",
+    "losses24h": $losses_24h,
+    "message": "🔴 Circuit Breaker ON - $losses_24h nuevas pérdidas desde el reset ($CB_TRIGGER_REASON)",
     "allowedOperations": ["SL Management", "TP Management", "Emergency Close"],
     "blockedOperations": ["New Entries", "DCA Operations"],
     "lastChecked": datetime.now().isoformat()
@@ -263,7 +282,7 @@ with open("${HOME}/.openclaw/workspace/crypto-bots/dashboard-circuit-breaker-sta
     json.dump(status, f, indent=2)
 CBEOF
     
-    echo "GLOBAL_PAUSE_24H|$losses_24h_full losses en 24h (threshold: 4)"
+    echo "GLOBAL_PAUSE_24H|$losses_24h nuevas pérdidas desde el reset ($CB_TRIGGER_REASON; threshold: 6 losses or 4 losses/-\$25)"
     exit 1
 fi
 
@@ -299,12 +318,14 @@ CBEOF
     exit 1
 fi
 
-# Regla 3: 2+ losses en última hora → PAUSE 4h (evita "desastres" como May 16)
-# losses_1h ya calculado arriba con Python
-if [ "$losses_1h" -ge 2 ]; then
+# Regla 3: 2+ losses en última hora AND >= $25 perdidos en 1h → PAUSE 4h.
+# Sin el filtro monetario, una "pata" de 3 slots con pérdidas pequeñas
+# (< $25/h) pausaba el bot sin riesgo real.
+if [ "$losses_1h" -ge 2 ] && \
+   awk -v loss="$total_loss_1h" -v threshold="$CB_MONETARY_THRESHOLD_USDT" 'BEGIN { exit !(loss <= -threshold) }'; then
     pause_until=$(date -d '+4 hours' '+%Y-%m-%d %H:%M:%S')
-    jq -n --arg pause "$pause_until" --argjson losses "$losses_1h" --argjson triggered_at "$(date +%s)" \
-        '{"pause_until": $pause, "triggered_by": "hourly_losses", "losses_1h": $losses, "triggered_at": $triggered_at}' \
+    jq -n --arg pause "$pause_until" --argjson losses "$losses_1h" --argjson loss_1h "$total_loss_1h" --argjson triggered_at "$(date +%s)" \
+        '{"pause_until": $pause, "triggered_by": "hourly_losses", "losses_1h": $losses, "total_loss_1h": $loss_1h, "triggered_at": $triggered_at}' \
         > "$GLOBAL_PAUSE_FILE"
     
     # 🐕 ACTUALIZAR DASHBOARD STATUS (on-demand)
@@ -318,7 +339,7 @@ status = {
     "activatedAt": datetime.now().isoformat(),
     "pauseUntil": "$pause_until",
     "losses24h": $losses_1h,
-    "message": "🔴 Circuit Breaker ON - $losses_1h losses en 1h",
+    "message": "🔴 Circuit Breaker ON - $losses_1h losses en 1h ($total_loss_1h)",
     "allowedOperations": ["SL Management", "TP Management", "Emergency Close"],
     "blockedOperations": ["New Entries", "DCA Operations"],
     "lastChecked": datetime.now().isoformat()
@@ -327,8 +348,8 @@ with open("${HOME}/.openclaw/workspace/crypto-bots/dashboard-circuit-breaker-sta
     json.dump(status, f, indent=2)
 CBEOF
     
-    echo "GLOBAL_PAUSE_4H|$losses_1h losses en última hora (threshold: 2)"
-    log_cb "cb.triggered" "hourly_losses_>=2" 2>/dev/null || true
+    echo "GLOBAL_PAUSE_4H|$losses_1h losses en última hora ($total_loss_1h; threshold: 2 losses/1h y -\$25/1h)"
+    log_cb "cb.triggered" "hourly_losses_>=2_and_-25usdt" 2>/dev/null || true
     exit 1
 fi
 

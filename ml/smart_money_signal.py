@@ -48,6 +48,10 @@ def fetch_smart_money_signals(chain_id: str = "56", page_size: int = 100) -> lis
     Usa npx skills call o node cli.mjs directamente.
     """
     cli_path = os.path.join(SKILL_DIR, "trading-signal", "scripts", "cli.mjs")
+    if not os.path.exists(cli_path):
+        print("⚠️ skill trading-signal no instalado: features neutrales "
+              "(instala el skill de Binance Skill Hub)")
+        return []
     payload = json.dumps({"chainId": chain_id, "page": 1, "pageSize": page_size})
 
     try:

@@ -193,6 +193,14 @@ __pycache__/
 *.backup-hibrido
 backup-hibrido/
 
+# runtime/backups con timestamp / estado generado
+*.bak-*
+*.bak.*
+*.json.bak-*
+*.json.bak.*
+jesse.log.*
+dashboard/grid-status.json
+
 # ════════════════════════════════════════════════════════
 # 🗃️ LEGACY MODEL BACKUPS
 # ════════════════════════════════════════════════════════

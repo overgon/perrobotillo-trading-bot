@@ -32,6 +32,16 @@ RISK_BLOCK_CONFIDENCE = 75  # Debajo de esto, ML bloquea como seguridad
 RISK_REVIEW_CONFIDENCE = 50  # Reducido de 60 → 50: más sensible a señales marginales
 
 # ════════════════════════════════════════════════════════
+# GATE ESTRICTO: frescura, calidad del modelo y fallback
+# ════════════════════════════════════════════════════════
+
+MIN_MODEL_TEST_SCORE = float(os.getenv('ML_MIN_TEST_SCORE', '0.55'))
+MIN_MODEL_SAMPLES = int(os.getenv('ML_MIN_MODEL_SAMPLES', '200'))
+MAX_FEATURE_AGE_MIN = int(os.getenv('ML_MAX_FEATURE_AGE_MIN', '60'))
+ALLOW_ML_FALLBACK = os.getenv('ML_ALLOW_FALLBACK', '0').lower() in ('1', 'true', 'yes', 'on')
+ALLOW_NO_TIMESTAMP = os.getenv('ML_ALLOW_NO_TIMESTAMP', '0').lower() in ('1', 'true', 'yes', 'on')
+
+# ════════════════════════════════════════════════════════
 # VALIDADOR
 # ════════════════════════════════════════════════════════
 
@@ -93,6 +103,28 @@ def validate_trade(coin: str, direction: str = "LONG", trade_type: str = "NORMAL
     # Cargar metadata del modelo optimizado
     with open(metadata_path, 'r') as f:
         metadata = json.load(f)
+
+    # Gate de calidad: modelo con pocas muestras o test score bajo no se
+    # usa como árbitro, ni siquiera vía fallback. Falla cerrado.
+    _metrics = metadata.get('metrics', {}) or {}
+    _test_score = _metrics.get('test_score', metadata.get('test_score'))
+    _samples = metadata.get('samples', 0)
+    _quality_reasons = []
+    if _test_score is None or float(_test_score) < MIN_MODEL_TEST_SCORE:
+        _quality_reasons.append(f"test_score={_test_score} < {MIN_MODEL_TEST_SCORE}")
+    if int(_samples or 0) < MIN_MODEL_SAMPLES:
+        _quality_reasons.append(f"samples={_samples} < {MIN_MODEL_SAMPLES}")
+    if _quality_reasons:
+        return {
+            'approved': False,
+            'reason': 'Modelo de baja calidad: ' + '; '.join(_quality_reasons) + ' (fallback deshabilitado)',
+            'confidence': 0,
+            'position_size': 0,
+            'signal': 'WAIT',
+            'source': 'MODEL_QUALITY',
+            'model_accuracy': _metrics.get('accuracy'),
+            'requires_training': False
+        }
 
     # ✅ DEBUG: Log que estamos usando el modelo optimizado
     import logging as _logging
@@ -191,18 +223,25 @@ def validate_trade(coin: str, direction: str = "LONG", trade_type: str = "NORMAL
         except Exception:
             pass
     else:
-        # Fallback explícito
-        fallback = _technical_fallback(coin, direction)
-        if fallback.get('approved'):
-            result['approved'] = True
-            result['reason'] = f"FALLBACK activado: {fallback['reason']}"
-            result['signal'] = fallback.get('signal', result['signal'])
-            result['confidence'] = fallback.get('confidence', 0.0)
-            result['regime'] = fallback.get('regime', 'LATERAL')
-            result = apply_modulation(result, coin)
-            result['source'] = 'FALLBACK'
+        if ALLOW_ML_FALLBACK:
+            # Fallback explícito, solo si el operador lo habilitó
+            fallback = _technical_fallback(coin, direction)
+            if fallback.get('approved'):
+                result['approved'] = True
+                result['reason'] = f"FALLBACK activado: {fallback['reason']}"
+                result['signal'] = fallback.get('signal', result['signal'])
+                result['confidence'] = fallback.get('confidence', 0.0)
+                result['regime'] = fallback.get('regime', 'LATERAL')
+                result = apply_modulation(result, coin)
+                result['source'] = 'FALLBACK'
+            else:
+                result['reason'] = f"{result['reason']} | Fallback: {fallback.get('reason', 'sin datos')}"
+                result['source'] = 'ML_BLOCKED'
+                result['base_position_size'] = result['position_size']
         else:
-            result['reason'] = f"{result['reason']} | Fallback: {fallback.get('reason', 'sin datos')}"
+            # Fail-closed: el ML no puede ser sustituido por señales técnicas
+            # sin una habilitación explícita del operador.
+            result['reason'] = f"{result['reason']} | ML fallback deshabilitado (ML_ALLOW_FALLBACK=0)"
             result['source'] = 'ML_BLOCKED'
             result['base_position_size'] = result['position_size']
 
@@ -264,36 +303,72 @@ def _deploy_optimized_model(coin: str, model_path: Path, metadata_path: Path) ->
             }
     
     df = pd.read_csv(features_csv)
-    
-    # Select only the features the model was trained on
-    available = [f for f in selected_features if f in df.columns]
+
+    # Frescura: requerir columna timestamp y última fila reciente. Sin
+    # timestamp se bloquea por defecto (fail-closed); el pipeline de refresh
+    # debe escribir la columna.
+    time_col = None
+    for col in ('timestamp', 'open_time', 'close_time', 'time', 'datetime'):
+        if col in df.columns:
+            time_col = col
+            break
+
+    if time_col is None:
+        if not ALLOW_NO_TIMESTAMP:
+            return {
+                'signal': 'WAIT',
+                'confidence': 0,
+                'position_size_percent': 0,
+                'note': 'Features sin columna timestamp: frescura no verificable'
+            }
+        last_ts = None
+    else:
+        time_series = pd.to_datetime(df[time_col], errors='coerce').dropna()
+        if time_series.empty:
+            return {
+                'signal': 'WAIT',
+                'confidence': 0,
+                'position_size_percent': 0,
+                'note': 'Columna timestamp vacía o inválida'
+            }
+        last_ts = time_series.iloc[-1]
+        now = pd.Timestamp.now(tz=last_ts.tzinfo) if last_ts.tzinfo else pd.Timestamp.now()
+        age_min = (now - last_ts).total_seconds() / 60
+        if age_min > MAX_FEATURE_AGE_MIN:
+            return {
+                'signal': 'WAIT',
+                'confidence': 0,
+                'position_size_percent': 0,
+                'note': f'Features stale: {age_min:.0f} min > {MAX_FEATURE_AGE_MIN} min'
+            }
+
+    # El modelo necesita TODAS sus features y una última fila sin NaNs.
+    # Rellenar con 0 cuando faltan columnas produce predicciones sin base.
     missing = [f for f in selected_features if f not in df.columns]
-    
-    if len(available) < len(selected_features) * 0.5:
+    if missing:
         return {
             'signal': 'WAIT',
             'confidence': 0,
             'position_size_percent': 0,
-            'note': f'Too many missing features ({len(missing)}/{len(selected_features)})'
+            'note': f'Features faltantes: {", ".join(missing[:10])}'
         }
-    
-    for col in missing:
-        df[col] = 0.0
-    
-    # Copia escribible: con pandas/numpy recientes .values puede ser read-only
-    X = df[selected_features].to_numpy(dtype=float, copy=True)
-    
-    # Handle NaN
-    col_means = np.nanmean(X, axis=0)
-    indices = np.where(np.isnan(X))
-    X[indices] = np.take(col_means, indices[1])
-    
-    # Scale
+
+    last_row = df[selected_features].iloc[-1]
+    nan_cols = last_row[last_row.isna()].index.tolist()
+    if nan_cols:
+        return {
+            'signal': 'WAIT',
+            'confidence': 0,
+            'position_size_percent': 0,
+            'note': f'Última fila con NaN en: {", ".join(nan_cols[:10])}'
+        }
+
+    X = df[selected_features].iloc[[-1]].to_numpy(dtype=float)
     X_scaled = scaler.transform(X)
-    
+
     # Predict - use last row (latest signal)
-    prediction = model.predict(X_scaled)[-1]
-    proba = model.predict_proba(X_scaled)[-1] if hasattr(model, 'predict_proba') else [0.5, 0.5]
+    prediction = model.predict(X_scaled)[0]
+    proba = model.predict_proba(X_scaled)[0] if hasattr(model, 'predict_proba') else [0.5, 0.5]
     
     confidence = float(max(proba)) * 100
     predicted_label = int(prediction)
@@ -319,20 +394,13 @@ def _deploy_optimized_model(coin: str, model_path: Path, metadata_path: Path) ->
         signal = 'WAIT'
         action = '⏸️ ESPERAR MEJOR OPORTUNIDAD'
     
-    # 🔧 FIX 2026-11-18: si el modelo no tiene edge demostrable (test_score
-    # bajo), el gate no debe dejarlo como único árbitro: la nota lo deja claro
-    # para que el fallback técnico decida.
-    quality_note = ''
-    if model_test_score is not None and model_test_score < 0.55:
-        quality_note = f' | modelo sin edge (test_score={model_test_score:.3f})'
-
     return {
         'signal': signal,
         'confidence': round(confidence, 2),
         'position_size_percent': position_size,
         'action': action,
         'model_accuracy': model_accuracy,
-        'note': f'OptimizedPipeline deploy (features={len(selected_features)}, selected={len(available)}){quality_note}'
+        'note': f'OptimizedPipeline deploy (features={len(selected_features)}, selected={len(selected_features)})'
     }
 
 

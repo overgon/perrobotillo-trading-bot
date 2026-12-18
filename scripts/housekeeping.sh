@@ -140,12 +140,15 @@ log "✅ JSONL logs antiguos eliminados"
 
 # 5. Rotar logs manualmente (si logrotate está disponible)
 log ""
-if command -v logrotate &> /dev/null; then
+LOGROTATE_CONF="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/docs/logrotate.conf"
+if command -v logrotate &> /dev/null && [ -f "$LOGROTATE_CONF" ]; then
     log "🔄 Ejecutando logrotate..."
-    logrotate -f "$LOGS_DIR/logrotate.conf" 2>&1 | tee -a "$LOG_FILE"
+    logrotate -f -s "$LOGS_DIR/logrotate.state" "$LOGROTATE_CONF" 2>&1 | tee -a "$LOG_FILE"
     log "✅ Logrotate completado"
+elif [ ! -f "$LOGROTATE_CONF" ]; then
+    log "⚠️ No encontré $LOGROTATE_CONF - saltando rotación"
 else
-    log "⚠️  logrotate no instalado - saltando rotación"
+    log "⚠️ logrotate no instalado - saltando rotación"
 fi
 
 # 6. Calcular espacio después de limpieza

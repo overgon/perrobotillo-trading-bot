@@ -15,8 +15,6 @@ set -u
 WS=/home/overgon/.openclaw/workspace
 LOGS=/home/overgon/.openclaw/logs          # lo que escribe el cron (trading-*.log, cron-*.log)
 REPO_LOGS="$WS/logs"                        # arbol del repo (trade-*.log, bot_cli_*.log)
-NGROK_URL="https://knapsack-divinity-diffuser.ngrok-free.dev"
-
 STATE_FILE="$HOME/.openclaw/live-watchdog.state"
 mkdir -p "$(dirname "$STATE_FILE")"
 
@@ -35,10 +33,18 @@ if [ "$code" != "401" ] && [ "$code" != "200" ]; then
   add_problem "dashboard" "dashboard 8080 responde $code"
 fi
 
-# 2) Tunnel ngrok
-tun=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$NGROK_URL/" || echo 000)
-if [ "$tun" != "401" ] && [ "$tun" != "200" ]; then
-  add_problem "ngrok" "tunnel ngrok responde $tun"
+# 2) Tunnel ngrok - API local del agente (NO consume requests públicos)
+tun_json=$(curl -s --max-time 5 http://127.0.0.1:4040/api/tunnels 2>/dev/null)
+if [ -z "$tun_json" ]; then
+  add_problem "ngrok" "API local de ngrok no responde (agente caído)"
+elif ! printf '%s' "$tun_json" | grep -qE '"name"[[:space:]]*:[[:space:]]*"dashboard"'; then
+  add_problem "ngrok" "túnel dashboard no registrado en ngrok"
+fi
+
+# 2b) Límite mensual de ngrok (lo detecta el watchdog diario con un probe público).
+# El marker se escribe al detectar ERR_NGROK_727 y se borra cuando vuelve a responder.
+if [ -f /tmp/ngrok-limit-hit ] && grep -q "$(date '+%Y-%m-%d')" /tmp/ngrok-limit-hit 2>/dev/null; then
+  add_problem "ngrok_limit" "límite mensual ngrok alcanzado (ERR_NGROK_727) - URL pública caída hasta renovación"
 fi
 
 # 3) Ciclo del bot vivo: los logs cron-*.log deben tener actividad reciente (<=20 min)

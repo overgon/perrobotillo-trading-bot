@@ -234,12 +234,17 @@ elif [ "$(echo "$RSI_F < 30" | bc -l 2>/dev/null)" = "1" ]; then
     MARKET_REASON="RSI < 30 (sobreventa)"
 fi
 
-# Si no hay EMA válida, no evalúemos ningún régimen: mantener el último modo.
-# Antes esto caía a EMA=price y producía VOLATILE_BEAR falso.
+# Si no hay EMA válida, NO se retiene el último modo: se aplica un
+# fallback conservador con F&G/RSI. La caché fresca (<=6h) ya se usó arriba;
+# si llegamos aquí, la caché está vieja o no existe.
 if [ "$EMA_OK" != "true" ]; then
-    if [ -z "$LAST_MODE" ]; then LAST_MODE="LATERAL"; fi
-    MARKET_MODE="$LAST_MODE"
-    MARKET_REASON="EMA no disponible; se mantiene el modo anterior ($LAST_MODE)"
+    if [ "$FG_VALUE_F" -lt 55 ] 2>/dev/null; then
+        MARKET_MODE="BEAR"
+        MARKET_REASON="EMA no disponible y caché >6h; fallback BEAR (F&G<55)"
+    else
+        MARKET_MODE="LATERAL"
+        MARKET_REASON="EMA no disponible y caché >6h; fallback LATERAL"
+    fi
     EMA20="N/A"
     EMA50="N/A"
 elif [ "$EMA_SOURCE" = "cache" ]; then

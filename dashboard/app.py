@@ -830,6 +830,7 @@ def index():
         return render_template('index.html')
 
 @app.route('/api/portfolio')
+@requires_auth
 def api_portfolio():
     """API endpoint para valor del portfolio"""
     import os, json
@@ -857,6 +858,7 @@ def api_portfolio():
     })
 
 @app.route('/api/status')
+@requires_auth
 def api_status():
     """API endpoint para estado completo"""
     # Build status dict (NOT a jsonify — we add headers below)
@@ -869,6 +871,7 @@ def api_status():
     return response
 
 @app.route('/api/on-chain-gate')
+@requires_auth
 def api_on_chain_gate():
     """API endpoint para on-chain gate status (FASE 5)"""
     cache_buster = request.args.get('_t', '')  # permitir force refresh desde frontend
@@ -1223,6 +1226,7 @@ def _api_status_data():
     }
 
 @app.route('/api/prices')
+@requires_auth
 def api_prices():
     """API endpoint para precios en tiempo real (OPTIMIZADO)"""
     try:
@@ -1262,6 +1266,7 @@ def api_prices():
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/trades')
+@requires_auth
 def api_trades():
     """API endpoint para historial de trades"""
     history = get_trade_history()
@@ -1308,14 +1313,22 @@ def api_atom_news():
         return jsonify({'error':'no_news'}), 404
 
 @app.route('/crypto-bots/<path:filename>')
+@requires_auth
 def serve_crypto_bot_file(filename):
     """Servir archivos desde crypto-bots/ (reportes, notificaciones, etc.)"""
+    if filename == 'tp-notifications.json' and not os.path.exists(
+        os.path.join(WORKSPACE, 'crypto-bots', filename)
+    ):
+        # Sin archivo todavía: devolver [] en vez de 404. El frontend sondea
+        # este endpoint cada 30s; un 404 repetido consume cuota de ngrok sin utilidad.
+        return jsonify([])
     return send_from_directory(
         os.path.join(WORKSPACE, 'crypto-bots'),
         filename
     )
 
 @app.route('/api/notify-tp', methods=['POST'])
+@requires_auth
 def notify_tp():
     """Endpoint para que TP Monitor notifique TP hits y active sonido en dashboard"""
     import os
@@ -1355,6 +1368,7 @@ def notify_tp():
     return jsonify({'status': 'ok', 'message': f'TP {tp_type} detected for {coin} Slot {slot_id}'})
 
 @app.route('/crypto-bots/tp-notifications.json', methods=['POST'])
+@requires_auth
 def update_tp_notifications():
     """Endpoint para limpiar/actualizar notificaciones TP"""
     import os

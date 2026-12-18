@@ -5,8 +5,8 @@
 const CONFIG = {
     API_URL: '/api/status',
     PRICES_URL: '/api/prices',
-    REFRESH_INTERVAL: 300000,
-    PRICES_INTERVAL: 300000,
+    REFRESH_INTERVAL: 600000,
+    PRICES_INTERVAL: 600000,
     MAX_TRADES_DISPLAY: 10
 };
 
@@ -119,16 +119,28 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
     loadMLRiskStatus();
-    setInterval(loadMLRiskStatus, 90000);  // el checker corre 8 subprocesses
+    setInterval(loadMLRiskStatus, 600000);  // 10 min: el checker corre 8 subprocessos
     loadPrices().then(() => {
         loadData();
     });
     setInterval(loadData, CONFIG.REFRESH_INTERVAL);
     setInterval(loadPrices, CONFIG.PRICES_INTERVAL);
+
+    // 🕶️ Pausa de sondeo en segundo plano (ahorra cuota de ngrok);
+    // al volver a visible, refresca todo de inmediato.
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) return;
+        loadData();
+        loadPrices();
+        loadMLRiskStatus();
+        checkTPNotifications();
+    });
 });
 
 async function loadData(forceHistory = false) {
     try {
+        // 🕶️ No gastar cuota de ngrok con la pestaña en segundo plano
+        if (document.hidden) return;
         // 🔧 FIX: force request full trade history when showAllTrades is toggled
         const url = new URL(CONFIG.API_URL, window.location.origin);
         if (forceHistory) {
@@ -161,6 +173,7 @@ async function loadData(forceHistory = false) {
 }
 
 async function loadPrices() {
+    if (document.hidden) return;
     try {
         console.log('📊 Loading prices...');
         const response = await fetch(CONFIG.PRICES_URL, { 
@@ -932,6 +945,7 @@ function updateOnChainGateStatus(data) {
 // 🧠 ML RISK DETECTOR PANEL
 // ════════════════════════════════════════════════════════
 async function loadMLRiskStatus() {
+    if (document.hidden) return;
     const panel = document.getElementById('mlRiskPanel');
     if (!panel) return;
     const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => (
@@ -1085,6 +1099,7 @@ let playedNotificationIds = new Set();  // Track notification IDs already played
 
 // Check for new TP/SL notifications
 async function checkTPNotifications() {
+    if (document.hidden) return;
     try {
         const response = await fetch('/crypto-bots/tp-notifications.json?v=' + Date.now());
         if (!response.ok) return;
@@ -1198,6 +1213,6 @@ notificationStyle.textContent = `
 `;
 document.head.appendChild(notificationStyle);
 
-// Check every 5 seconds
-setInterval(checkTPNotifications, 5000);
+// Check every 60 seconds (was 5s: too aggressive for the ngrok 20k quota)
+setInterval(checkTPNotifications, 60000);
 console.log('🔔 TP/SL Notification system initialized');

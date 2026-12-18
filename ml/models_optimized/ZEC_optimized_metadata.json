@@ -1,6 +1,6 @@
 {
   "coin": "ZEC",
-  "trained_at": "2026-11-22T03:01:03.408088",
+  "trained_at": "2026-12-13T03:00:47.938632",
   "config": {
     "max_depth": 5,
     "min_samples_split": 60,
@@ -15,18 +15,18 @@
   "use_feature_selection": true,
   "n_features_original": 227,
   "n_features_selected": 8,
-  "samples": 968,
+  "samples": 60,
   "metrics": {
-    "accuracy": 0.44329896907216493,
-    "precision": 0.46388331504183866,
-    "recall": 0.44329896907216493,
-    "f1": 0.4452310364545078,
-    "cv_mean": 0.4521145521145521,
-    "cv_std": 0.059820856790974125,
-    "train_score": 0.4780361757105943,
-    "test_score": 0.44329896907216493,
-    "overfitting_gap": 0.02592162359604222
+    "accuracy": 0.16666666666666666,
+    "precision": 0.027777777777777776,
+    "recall": 0.16666666666666666,
+    "f1": 0.047619047619047616,
+    "cv_mean": 0.185,
+    "cv_std": 0.0634428877022476,
+    "train_score": 0.1875,
+    "test_score": 0.16666666666666666,
+    "overfitting_gap": 0.0025000000000000022
   },
   "is_optimized": true,
-  "last_trade_count": 968
+  "last_trade_count": 1138
 }
